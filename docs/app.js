@@ -3,6 +3,8 @@ import { mountTimeframe } from "./timeframe-ui.js";
 import { formatStamp, lastUpdated } from "./shared/stamp.js";
 import { mountPlanNav } from "./nav-plan.js";
 import { askPair, loadTransferIndex, mirrorPlan, newTransferId, pairBadge, signed } from "./pairing.js";
+import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError } from "./shared/statement-import.js";
+import { supersedeProjections } from "./shared/recurring.js";
 
 mountPlanNav(document.querySelector(".nav"), { view: null });
 
@@ -532,6 +534,10 @@ function relabelForAccountType() {
   const ob = Number(state.account?.opening_balance) || 0;
   $("#openingLabel").textContent = card ? "Opening owed" : "Opening balance";
   $("#openingValue").textContent = state.account ? fmt(card ? -ob : ob) : "—";
+  // Cards already have their own uploader on the Credit subtab of This
+  // Paycheck (shared/statement-import.js's card adapters); this one is for
+  // every other account type — checking, savings, investment.
+  $("#uploadBtn").disabled = !state.account || card;
 }
 
 function render() {
@@ -1218,6 +1224,204 @@ function discardPending() {
   render();
   toast("Changes discarded");
 }
+
+// --- statement upload + review modal ----------------------------------------
+//
+// The same no-leak guarantee as the Credit subtab's card uploader (decision
+// #27): the file is read with FileReader and parsed in
+// shared/statement-import.js, in this tab, and only already-parsed rows ever
+// leave the browser (POSTed to /api/transactions/bulk). The File object is
+// never stored and the input is cleared the instant it's read.
+//
+// Unlike the card uploader, there is no merchant-rule engine here (`card_rule`
+// is card-specific) and no "payment"/"owed" styling — a checking statement's
+// rows just need a category, which the adapter's own classify() guesses and
+// this modal lets you correct before anything is written.
+
+const signedAmount = (r) => round2((Number(r.withdrawal) || 0) - (Number(r.deposit) || 0));
+
+let importState = null;
+
+$("#uploadBtn").addEventListener("click", () => { if (state.account && !isCard()) $("#importFile").click(); });
+$("#importFile").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = ""; // the File object is never kept beyond this read
+  if (!file || !state.account) return;
+  const text = await file.text();
+  startImport(text);
+});
+
+function startImport(text) {
+  const acct = state.account;
+  let parsed;
+  try {
+    parsed = readStatement(text, { accountId: acct.id });
+  } catch (err) {
+    if (err instanceof StatementImportError) { toast(`Import failed: ${err.message}`); return; }
+    throw err;
+  }
+  if (parsed.needsMapping) { toast("Unrecognized statement format — this account's issuer isn't supported yet"); return; }
+
+  // Run BEFORE diffAgainstLedger and feed it `fresh` (shared/recurring.js):
+  // a projection (a future paycheck/bill staged from This Paycheck's recurring
+  // modal) carries no external_id and a guessed date, so the importer's own
+  // diff cannot see it — without this step the real row would land beside the
+  // projection it predicted instead of replacing it.
+  const sup = supersedeProjections(parsed.rows, state.rows, { today: TODAY });
+  const diff = diffAgainstLedger(sup.fresh, state.rows);
+
+  importState = {
+    issuer: parsed.issuer,
+    span: parsed.span,
+    rowCount: parsed.rowCount,
+    fresh: diff.fresh,
+    superseded: sup.superseded,
+    duplicates: diff.duplicates,
+    conflicts: diff.conflicts.map((c) => ({ ...c, decision: "update" })),
+    totals: diff.totals,
+    included: new Set(diff.fresh.map((_, i) => i)),
+    categories: new Map(diff.fresh.map((r, i) => [i, r.description])),
+  };
+  renderImportModal();
+  $("#impScrim").classList.add("open");
+}
+
+function renderImportModal() {
+  const s = importState;
+  const acct = state.account;
+  $("#impTitle").textContent = `Import statement — ${acct.name}`;
+  const spanText = s.span.length ? `${s.span[0]} → ${s.span[1]}` : "no rows";
+  $("#impSummary").innerHTML = `Detected <b style="color:var(--text)">${s.issuer}</b> · ${spanText} · ${s.rowCount} rows parsed`;
+
+  const pills = $("#impPills"); pills.innerHTML = "";
+  const addPill = (cls, text) => { const sp = document.createElement("span"); sp.className = `pill ${cls}`; sp.textContent = text; pills.appendChild(sp); };
+  addPill("new", `${s.fresh.length} new`);
+  if (s.duplicates.length) addPill("dup", `${s.duplicates.length} already imported`);
+  if (s.conflicts.length) addPill("chg", `${s.conflicts.length} amount changed`);
+  if (s.superseded?.length) addPill("chg", `${s.superseded.length} replace a projection`);
+
+  const confHost = $("#impConflicts"); confHost.innerHTML = "";
+  for (const c of s.conflicts) {
+    const div = document.createElement("div"); div.className = "conflict";
+    const info = document.createElement("span");
+    info.innerHTML = `⚠ an existing row at a different amount<br>
+      <span class="muted sm">${c.row.txn_date} · ${c.row.source} · <b style="color:var(--text)">${fmt(Math.abs(c.from))} → ${fmt(Math.abs(c.to))}</b></span>`;
+    const sp = document.createElement("span"); sp.className = "sp";
+    const upd = document.createElement("button"); upd.className = c.decision === "update" ? "btn" : "btn ghost"; upd.textContent = "update";
+    const skip = document.createElement("button"); skip.className = c.decision === "skip" ? "btn" : "btn ghost"; skip.textContent = "skip";
+    upd.onclick = () => { c.decision = "update"; renderImportModal(); };
+    skip.onclick = () => { c.decision = "skip"; renderImportModal(); };
+    div.append(info, sp, upd, skip);
+    confHost.appendChild(div);
+  }
+
+  const categories = [...document.querySelectorAll("#categories option")].map((o) => o.textContent);
+  const tbody = $("#impRows"); tbody.innerHTML = "";
+  s.fresh.forEach((r, i) => {
+    const tr = document.createElement("tr");
+    if (!r.description) tr.className = "needcat";
+
+    const cbTd = document.createElement("td");
+    const chk = document.createElement("input"); chk.type = "checkbox"; chk.checked = s.included.has(i);
+    chk.onchange = () => { if (chk.checked) s.included.add(i); else s.included.delete(i); renderImportTotals(); };
+    cbTd.appendChild(chk); tr.appendChild(cbTd);
+
+    const dateTd = document.createElement("td"); dateTd.className = "num"; dateTd.textContent = r.txn_date; tr.appendChild(dateTd);
+    const srcTd = document.createElement("td"); srcTd.textContent = r.source; tr.appendChild(srcTd);
+
+    const catTd = document.createElement("td");
+    const current = s.categories.get(i) || r.description || "?";
+    const sel = document.createElement("select");
+    const options = categories.includes(current) ? categories : [current, ...categories];
+    for (const cat of options) {
+      const opt = document.createElement("option"); opt.value = cat; opt.textContent = cat; opt.selected = cat === current;
+      sel.appendChild(opt);
+    }
+    sel.onchange = () => { s.categories.set(i, sel.value); };
+    catTd.appendChild(sel);
+    if (current === "?") { const note = document.createElement("span"); note.className = "sm muted"; note.style.marginLeft = "6px"; note.textContent = "needs one"; catTd.appendChild(note); }
+    tr.appendChild(catTd);
+
+    const net = signedAmount(r);
+    const amtTd = document.createElement("td"); amtTd.className = "r" + (net < 0 ? " pos" : "");
+    amtTd.textContent = (net < 0 ? "+" : "−") + fmt(Math.abs(net));
+    tr.appendChild(amtTd);
+    tr.appendChild(document.createElement("td"));
+    tbody.appendChild(tr);
+  });
+
+  renderImportTotals();
+}
+
+function renderImportTotals() {
+  const s = importState;
+  let deposits = 0, withdrawals = 0;
+  for (const i of s.included) {
+    const r = s.fresh[i];
+    deposits += Number(r.deposit) || 0;
+    withdrawals += Number(r.withdrawal) || 0;
+  }
+  deposits = round2(deposits); withdrawals = round2(withdrawals);
+  $("#impTotals").innerHTML =
+    `<span>withdrawals <b class="num">−${fmt(withdrawals)}</b></span>` +
+    (deposits ? `<span>deposits <b class="num pos">+${fmt(deposits)}</b></span>` : "");
+
+  const match = $("#impMatch");
+  const excluded = s.fresh.length - s.included.size;
+  if (excluded === 0) {
+    const fileFreshNet = round2((s.totals.fresh_charges || 0) - (s.totals.fresh_credits || 0));
+    const shownNet = round2(withdrawals - deposits);
+    const ok = Math.abs(fileFreshNet - shownNet) < 0.01;
+    match.textContent = ok ? `✓ matches the statement total ${fmt(fileFreshNet)}` : `⚠ totals don't reconcile — ${fmt(shownNet)} shown vs ${fmt(fileFreshNet)} parsed`;
+    match.style.color = ok ? "" : "var(--warn)";
+  } else {
+    match.textContent = `${excluded} row${excluded === 1 ? "" : "s"} excluded by you — totals above reflect what will import`;
+    match.style.color = "";
+  }
+
+  const n = s.included.size + s.conflicts.filter((c) => c.decision === "update").length;
+  $("#impConfirm").textContent = `Import ${n} row${n === 1 ? "" : "s"}`;
+  $("#impConfirm").disabled = n === 0 && !s.duplicates.some((d) => d.matched_by !== "external_id");
+}
+
+function closeImport() { $("#impScrim").classList.remove("open"); importState = null; }
+$("#impCancel").addEventListener("click", closeImport);
+$("#impScrim").addEventListener("click", (e) => { if (e.target.id === "impScrim") closeImport(); });
+
+$("#impConfirm").addEventListener("click", async () => {
+  const s = importState;
+  const acct = state.account;
+  if (!s || !acct) return closeImport();
+  const batch = `import-${acct.id}-${s.span[0] || "x"}-${s.span[1] || "x"}-${s.rowCount}`;
+  const rows = [];
+  for (const i of s.included) {
+    const r = s.fresh[i];
+    rows.push(toBulkRow({ ...r, description: s.categories.get(i) || r.description }));
+  }
+  for (const d of s.duplicates) {
+    if (d.matched_by === "external_id") continue; // exact match already — nothing to adopt
+    rows.push(toBulkRow(d.row, { update_id: d.adopt_id }));
+  }
+  for (const c of s.conflicts) {
+    if (c.decision !== "update") continue;
+    rows.push(toBulkRow(c.row, { update_id: c.update_id }));
+  }
+  for (const x of s.superseded || []) {
+    rows.push(toBulkRow(x.row, { update_id: x.update_id }));
+  }
+  if (!rows.length) { closeImport(); return; }
+  $("#impConfirm").disabled = true;
+  try {
+    const res = await api("/api/transactions/bulk", { method: "POST", body: { account_id: acct.id, owner: acct.owner, import_batch: batch, rows } });
+    closeImport();
+    await loadLedger();
+    loadSyncStatus();
+    toast(`Imported ${res.inserted} new, updated ${res.updated}, skipped ${res.skipped}`);
+  } catch (e) {
+    toast("Import failed: " + e.message);
+    $("#impConfirm").disabled = false;
+  }
+});
 
 // --- init ------------------------------------------------------------------
 

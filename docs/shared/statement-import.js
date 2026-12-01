@@ -282,6 +282,64 @@ const DISCOVER = {
 };
 
 /**
+ * Discover Bank (checking/debit). Not to be confused with the `DISCOVER` card
+ * adapter above — same brand, a completely different export: a DDA statement
+ * with its own signature (`Transaction Type`, `Balance`), split `Debit`/
+ * `Credit` columns, both **positive** (Capital One's convention, not Citi's —
+ * confirmed by the real export: a $200.00 Zelle credit sits in `Credit` with
+ * `Debit` blank, never negative).
+ *
+ * The ledger's `kind`/`description` vocabulary was built for a CARD, where a
+ * "payment" is always a deposit (it pays down debt). On a checking account the
+ * opposite charge leaves: paying a card IS a withdrawal. Tagging that
+ * `kind: "payment"` would make `checkConvention`'s polarity check (2) read a
+ * correct file as inverted, so these rows are tagged `balance_transfer`
+ * instead — exempt from that check, and still enough for
+ * `diffAgainstLedger`'s transfer-matching to adopt an already hand-entered
+ * row rather than duplicate it, which is the whole point: a payment leaving
+ * checking is usually already in the ledger as the parent half of a
+ * `transfer_id` pair the Credit subtab created when it was added.
+ *
+ * No category column at all, same as Citi — so classification here is a small
+ * set of recognizable description patterns (a card/loan autopay, a transfer to
+ * savings or a brokerage, a Zelle, a paycheck) and `Misc` for everything else,
+ * correctable by hand in the review modal.
+ */
+const DISCOVER_BANK = {
+  issuer: "Discover Bank",
+  signature: ["Transaction Date", "Transaction Description", "Transaction Type", "Debit", "Credit", "Balance"],
+  date: { column: "Transaction Date", format: "mdy" },
+  merchantColumn: "Transaction Description",
+  categoryColumn: null,
+  amount: { kind: "split", debit: "Debit", credit: "Credit", creditSign: 1 },
+  typeColumn: "Transaction Type",
+  rawNote: () => "",
+  // A checking account's mix of paychecks, bills and transfers is not
+  // reliably "mostly charges" the way a card statement is — the backstop at
+  // check (3) would false-positive on a light-spending, heavy-deposit month.
+  expectMostlyCharges: false,
+  classify(rec, { amount, merchant }) {
+    const out = amount > 0; // money leaving checking
+    if (out && /AUTOPAY|CREDIT\s?CRD|APPLECARD|CITI\s*AUTOPAY|CAPITAL ?ONE|BARCLAY|SYNCB|COMENITY/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Credit Card Payment" };
+    }
+    if (out && /STUDNTLOAN|STUDENT LOAN|MORTGAGE/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Loan Payment" };
+    }
+    if (out && /GOLDMAN SACHS|MARCUS/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Savings" };
+    }
+    if (out && /FID BKG|FIDELITY|VANGUARD|SCHWAB/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Investments" };
+    }
+    if (/ZELLE/i.test(merchant)) return { kind: amount < 0 ? "refund" : "purchase", description: "Zelle" };
+    if (!out && /PAYROLL|PAYCHECK/i.test(merchant)) return { kind: "refund", description: "Paycheck" };
+    if (out && /INSURANCE|\bINS PREM\b/i.test(merchant)) return { kind: "purchase", description: "Bill" };
+    return { kind: amount < 0 ? "refund" : "purchase", description: "Misc" };
+  },
+};
+
+/**
  * Chase. Not a statement — a **payment history** (decision #49): six payments,
  * no purchases, no interest, nothing to categorize. `Amount` is `$40.00 ` with
  * a currency symbol and a trailing space, and is **always an outflow**, so the
@@ -317,7 +375,7 @@ const CHASE = {
   },
 };
 
-export const ADAPTERS = [APPLE, CITI, CAPITAL_ONE, DISCOVER, CHASE];
+export const ADAPTERS = [APPLE, CITI, CAPITAL_ONE, DISCOVER, DISCOVER_BANK, CHASE];
 
 // ---------------------------------------------------------------------------
 // detectIssuer — on the header SIGNATURE, not the filename

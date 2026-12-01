@@ -32,6 +32,8 @@
     background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
     padding: 7px 10px; color: var(--text);
   }
+  .muted { color: var(--muted); }
+  .sm { font-size: 12px; }
   .stat { display: flex; flex-direction: column; gap: 2px; }
   .stat .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
   .stat .value { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 15px; }
@@ -274,6 +276,29 @@
   .dc-correct input { width: 100%; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--text); font-size: 15px; text-align: right; margin-top: 4px; }
   .dc-diff { font-size: 12px; color: var(--muted); margin: 8px 0; min-height: 16px; }
   .dc-correct .btn { width: 100%; }
+
+  /* ---- statement import: review modal ------------------------------------ */
+  .scrim { position: fixed; inset: 0; background: var(--scrim); display: none; place-items: center; z-index: 20; padding: 20px; }
+  .scrim.open { display: grid; }
+  .impmodal { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg); width: min(820px, 100%); max-height: 88vh; overflow: auto; }
+  .impmodal h3 { margin: 0; padding: 15px 18px; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 18px 4px; }
+  .pill { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 5px 12px; border: 1px solid var(--line); background: var(--panel-2); }
+  .pill.new { border-color: var(--banner-ok-line); color: var(--pos); }
+  .pill.dup { color: var(--muted); }
+  .pill.chg { border-color: var(--banner-warn-line); color: var(--warn); }
+  .conflict { margin: 10px 18px; padding: 11px 14px; border: 1px solid var(--banner-warn-line); background: var(--banner-warn-bg); border-radius: 10px; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .conflict .sp { flex: 1; }
+  table.rev { width: 100%; border-collapse: collapse; }
+  table.rev th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); padding: 9px 12px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  table.rev td { padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  table.rev td.r { text-align: right; font-variant-numeric: tabular-nums; }
+  table.rev tr.needcat { background: var(--row-new); }
+  table.rev select { padding: 4px 8px; font-size: 12px; }
+  .totals { display: flex; flex-wrap: wrap; gap: 18px; padding: 13px 18px; background: var(--panel-2); border-bottom: 1px solid var(--line); font-size: 13px; }
+  .match { display: flex; align-items: center; gap: 8px; padding: 11px 18px; font-size: 13px; color: var(--pos); }
+  .guarantee { padding: 11px 18px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
+  .foot { display: flex; align-items: center; gap: 10px; padding: 14px 18px; justify-content: flex-end; border-top: 1px solid var(--line); }
 </style>
 </head>
 <body>
@@ -285,6 +310,8 @@
     <a href="./dashboard.html">Dashboard</a>
   </nav>
   <select id="account" title="Account"></select>
+  <button class="btn ghost" id="uploadBtn" disabled title="Upload a statement CSV">⬆ Upload statement</button>
+  <input type="file" id="importFile" accept=".csv" hidden>
   <div class="stat"><span class="label" id="openingLabel">Opening balance</span><span class="value" id="openingValue">—</span></div>
   <button id="userChip" class="userchip" title="Switch person" hidden>
     <span class="avatar" id="userAvatar"></span>
@@ -357,6 +384,7 @@
   <option>Credit Card Payment</option><option>Tax Refund</option><option>Zelle</option>
   <option>Transfer</option><option>Housing</option><option>Groceries</option><option>Food</option>
   <option>Transportation</option><option>Misc</option><option>Fun</option><option>Expense</option>
+  <option>Interest</option><option>Adjustment</option>
 </datalist>
 
 <div class="toast" id="toast"></div>
@@ -378,6 +406,28 @@
   <div class="modal-card">
     <h2>Who are you?</h2>
     <div class="who-options" id="whoOptions"></div>
+  </div>
+</div>
+
+<div class="scrim" id="impScrim">
+  <div class="impmodal">
+    <h3 id="impTitle">Import statement</h3>
+    <div class="pad" style="padding-bottom:0">
+      <div class="sm muted" id="impSummary"></div>
+    </div>
+    <div class="pills" id="impPills"></div>
+    <div id="impConflicts"></div>
+    <table class="rev">
+      <thead><tr><th style="width:34px">✓</th><th>date</th><th>source / recipient</th><th>category</th><th class="r">amount</th><th></th></tr></thead>
+      <tbody id="impRows"></tbody>
+    </table>
+    <div class="totals" id="impTotals"></div>
+    <div class="match" id="impMatch"></div>
+    <div class="guarantee">Nothing is written until you confirm. The file is parsed in this browser — never uploaded, never saved to disk.</div>
+    <div class="foot">
+      <button class="btn ghost" id="impCancel">Cancel</button>
+      <button class="btn" id="impConfirm">Import</button>
+    </div>
   </div>
 </div>
 

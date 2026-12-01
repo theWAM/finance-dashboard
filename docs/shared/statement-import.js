@@ -135,6 +135,10 @@ const noteFor = (issuer, raw) => `${issuer} · ${raw && String(raw).trim() ? Str
  */
 const APPLE = {
   issuer: "Apple Card",
+  // Which account TYPE this statement belongs to — read by `guessAccount` so
+  // the uploader can narrow its candidates to actual card accounts rather than
+  // every account in the household.
+  accountType: "credit_card",
   // `Amount (USD)` alone identifies this export; `Type` and `Merchant` are
   // required because `classify` cannot work without them, so a lookalike
   // export missing either must fall to the generic mapper rather than be
@@ -192,6 +196,7 @@ const APPLE = {
  */
 const CITI = {
   issuer: "Citi",
+  accountType: "credit_card",
   signature: ["Status", "Date", "Description", "Debit", "Credit"],
   date: { column: "Date", format: "mdy" },
   merchantColumn: "Description",
@@ -226,6 +231,7 @@ const CITI = {
  */
 const CAPITAL_ONE = {
   issuer: "Capital One",
+  accountType: "credit_card",
   signature: ["Transaction Date", "Posted Date", "Card No.", "Debit", "Credit"],
   date: { column: "Transaction Date", format: "iso" },
   merchantColumn: "Description",
@@ -265,6 +271,7 @@ const CAPITAL_ONE = {
  */
 const DISCOVER = {
   issuer: "Discover",
+  accountType: "credit_card",
   signature: ["Trans. Date", "Post Date", "Description", "Amount", "Category"],
   date: { column: "Trans. Date", format: "mdy" },
   merchantColumn: "Description",
@@ -307,6 +314,7 @@ const DISCOVER = {
  */
 const DISCOVER_BANK = {
   issuer: "Discover Bank",
+  accountType: "checking",
   signature: ["Transaction Date", "Transaction Description", "Transaction Type", "Debit", "Credit", "Balance"],
   date: { column: "Transaction Date", format: "mdy" },
   merchantColumn: "Transaction Description",
@@ -356,6 +364,7 @@ const DISCOVER_BANK = {
  */
 const CHASE = {
   issuer: "Chase",
+  accountType: "credit_card",
   signature: ["Payment date and details", "Status", "Amount"],
   date: { column: "Payment date and details", format: "dmony" },
   // The date column is also the only description this export has, and it is a
@@ -411,6 +420,65 @@ export function detectIssuer(headerRow) {
     );
   }
   return { issuer: hits[0].issuer, adapter: hits[0], matched: hits[0].signature };
+}
+
+// ---------------------------------------------------------------------------
+// guessAccount — which of the household's accounts a file is probably FOR
+// ---------------------------------------------------------------------------
+
+/**
+ * One upload button has to work for every account in the household, so before
+ * anything is parsed for real (`readStatement` needs an `accountId` just to
+ * fingerprint rows) something has to guess which account that is.
+ *
+ * This is a DIFFERENT question from `detectIssuer`'s, and answered with
+ * different evidence. The issuer is still read off the header alone — the
+ * filename is not trusted to say what the file IS, per `detectIssuer`'s own
+ * comment. But once the issuer narrows things to "a credit_card account whose
+ * `data.issuer` is Discover", the household can still own more than one — this
+ * household has two Chase cards — and nothing in the file's own columns says
+ * which. THAT is what the filename is for here: a tie-breaker over an already
+ * narrowed candidate set, not a way to invent an issuer the header didn't say.
+ *
+ *   guessAccount(text, { accounts, filename })
+ *     → { issuer, accountType, accountId }
+ *
+ * `accountId` is null whenever the guess isn't confident enough to pre-select
+ * on its own — an unrecognized header, or a tie the filename didn't break —
+ * and the caller is expected to fall back to something sane (its own
+ * "main checking account" notion) and let the user override either way. This
+ * never throws: an ambiguous or unrecognized file is exactly the case it
+ * exists to describe, not fail on.
+ */
+export function guessAccount(text, { accounts = [], filename = "" } = {}) {
+  let detected;
+  try {
+    const { header } = parseCsvRecords(text);
+    detected = detectIssuer(header);
+  } catch {
+    detected = null; // an ambiguous-issuer header is still "couldn't tell" here
+  }
+  if (!detected) return { issuer: null, accountType: null, accountId: null };
+
+  const { issuer, adapter } = detected;
+  const type = adapter.accountType || null;
+  const pool = type ? accounts.filter((a) => a.type === type) : accounts.slice();
+  // Cards carry their issuer in `accounts.data.issuer` (seed-cards.js); a
+  // checking export has no such metadata, so the whole type pool is already as
+  // narrow as the file's own evidence gets.
+  let candidates = type === "credit_card" ? pool.filter((a) => a.data?.issuer === issuer) : pool;
+  if (!candidates.length) candidates = pool; // issuer metadata didn't narrow anything — fall back to the type pool
+
+  let best = candidates.length === 1 ? candidates[0] : null;
+  if (!best && candidates.length > 1 && filename) {
+    const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const f = norm(filename);
+    const hints = (a) => [a.owner, a.name, a.data?.last4, ...(a.data?.source_aliases || [])]
+      .filter(Boolean).map(norm).filter(Boolean);
+    const scored = candidates.filter((a) => hints(a).some((h) => f.includes(h)));
+    if (scored.length === 1) best = scored[0];
+  }
+  return { issuer, accountType: type, accountId: best?.id ?? null };
 }
 
 // ---------------------------------------------------------------------------

@@ -262,6 +262,9 @@
   .scrim.open { display: grid; }
   .impmodal { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg); width: min(820px, 100%); max-height: 88vh; overflow: auto; }
   .impmodal h3 { margin: 0; padding: 15px 18px; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .impacct { display: flex; align-items: center; gap: 10px; padding: 12px 18px 0; }
+  .impacct label { font-size: 12px; color: var(--muted); }
+  .impacct select { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
   .pills { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 18px 4px; }
   .pill { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 5px 12px; border: 1px solid var(--line); background: var(--panel-2); }
   .pill.new { border-color: var(--banner-ok-line); color: var(--pos); }
@@ -296,6 +299,8 @@
     <span class="switch">switch</span>
   </button>
   <div class="grow"></div>
+  <button class="btn ghost" id="uploadBtn" disabled title="Upload a statement CSV">⬆ Upload statement</button>
+  <input type="file" id="importFile" accept=".csv" hidden>
 </header>
 
 <main>
@@ -372,8 +377,6 @@
       <span id="cardShares"></span>
       <span id="cardCoverage" class="coverage" hidden></span>
       <span class="grow"></span>
-      <button class="btn" id="uploadBtn" disabled>⬆ Upload statement</button>
-      <input type="file" id="importFile" accept=".csv" hidden>
     </div>
 
     <div id="cardEmpty" class="empty" hidden>No cards yet — add one</div>
@@ -549,6 +552,11 @@
     <h3 id="impTitle">Import statement</h3>
     <div class="pad" style="padding-bottom:0">
       <div class="sm muted" id="impSummary"></div>
+    </div>
+    <div class="impacct">
+      <label for="impAccount">Account</label>
+      <select id="impAccount"></select>
+      <span class="sm muted" id="impAccountNote"></span>
     </div>
     <div class="pills" id="impPills"></div>
     <div id="impConflicts"></div>

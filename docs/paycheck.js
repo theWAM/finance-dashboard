@@ -23,7 +23,7 @@
 import { windowFor } from "./shared/paycycle.js";
 import { mountPlanNav } from "./nav-plan.js";
 import { mountViewSwitch } from "./view-switch.js";
-import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError } from "./shared/statement-import.js";
+import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError, guessAccount } from "./shared/statement-import.js";
 // T30: the recurring engine and the merchant rules. Both are pure modules in
 // shared/, so the published read-only copy and local/check-rules.js run the
 // same code this page does.
@@ -73,6 +73,7 @@ const state = {
 
   view: "debit",          // "debit" | "credit" — the active subtab
   cards: [],              // visible credit-card accounts, owner-scoped (decision #24)
+  accounts: [],           // every visible account, owner-scoped — the uploader's universe
   accountsById: new Map(),
   // Every row on every visible card, as last loaded. The headline "Owed — all N
   // cards" is `totalDebt()` over this set, so one fetch of the ledger replaces
@@ -148,10 +149,14 @@ async function init() {
 
     const { accounts } = await api("/api/accounts");
     state.accountsById = new Map(accounts.map((a) => [a.id, a]));
+    // Owner-scoped per decision #24 — the Ledger's existing filter, lifted.
+    // Also what the statement uploader's account-guess and its override
+    // dropdown choose from: every account this person should be able to
+    // import onto, not just their cards.
+    state.accounts = accounts.filter((a) => a.owner === state.currentUser || a.owner === "shared");
     state.account = accounts.find((a) => a.owner === state.currentUser && a.type === "checking")
                  || accounts.find((a) => a.owner === state.currentUser) || null;
-    // Owner-scoped per decision #24 — the Ledger's existing filter, lifted.
-    state.cards = accounts.filter((a) => (a.owner === state.currentUser || a.owner === "shared") && a.type === "credit_card");
+    state.cards = state.accounts.filter((a) => a.type === "credit_card");
     await loadRules();
     if (!state.account) { $("main").innerHTML = `<div class="empty">No checking account for this person yet.</div>`; return; }
 
@@ -168,6 +173,7 @@ async function init() {
 
     await loadWindow();
     await loadCardLedger();
+    $("#uploadBtn").disabled = false;
     showWindow();
   } catch (e) { $("main").innerHTML = `<div class="empty">Failed to load: ${e.message}</div>`; }
 }
@@ -1203,12 +1209,10 @@ function renderCredit() {
     $("#owedLabel").textContent = "Owed";
     for (const id of ["#owedTotal", "#chargedTotal", "#paidTotal", "#debtChangeTotal"]) $(id).textContent = "—";
     for (const id of ["#owedSub", "#chargedSub", "#paidSub", "#debtChangeSub"]) $(id).textContent = "";
-    $("#uploadBtn").disabled = true;
     return;
   }
   $("#cardEmpty").hidden = true;
   $("#cardMain").hidden = false;
-  $("#uploadBtn").disabled = !state.card.account;
 
   // `computeCardView()` already computes the household total over the staged
   // view of every card; with no card selected there is no staged view, so ask
@@ -1679,63 +1683,135 @@ $("#cardDiscardBtn").addEventListener("click", () => { if (!hasCardPending()) re
 
 // --- statement upload + review modal ----------------------------------------
 //
-// decision #27's no-leak guarantee: the file is read with FileReader and
-// parsed in shared/statement-import.js, in this tab, and only already-parsed
-// rows ever leave the browser (POSTed to /api/transactions/bulk). The File
-// object itself is never stored and the input is cleared the instant it's
-// read. Cancel discards everything in memory — nothing has touched the DB.
+// One button for every account — checking or card — on either subtab. The old
+// version lived inside the Credit subtab's cardbar and only ever imported onto
+// whichever card was selected there; this one is page-level (the header, next
+// to the person switcher) and figures out the ACCOUNT from the file itself.
+// `guessAccount` (shared/statement-import.js) reads the statement's header —
+// never the filename, see its own comment — to find the issuer, narrows to
+// this household's accounts of the matching type, and uses the filename only
+// to break a tie between two accounts of the SAME type (this household has
+// two Chase cards). A checking export carries no issuer metadata at all, so
+// that case — and any genuine tie the filename doesn't resolve — falls back to
+// the current person's own checking account, shown as a guess you can
+// override in the modal before anything is parsed for real.
+//
+// decision #27's no-leak guarantee is unchanged: the file is read with
+// FileReader and parsed in shared/statement-import.js, in this tab, and only
+// already-parsed rows ever leave the browser (POSTed to
+// /api/transactions/bulk). The File object itself is never stored; the raw
+// text otherwise only lives in `importState`, so switching the account
+// dropdown mid-review re-parses it without asking for the file again. Cancel
+// discards everything in memory — nothing has touched the DB.
 
-const CARD_IMPORT_CATEGORIES = ["Groceries", "Food", "Bill", "Transportation", "Misc", "Fun", "Housing", "Savings", "Investments", "Loan Payment", "Interest", "Transfer"];
 const signedNet = (r) => round2((Number(r.withdrawal) || 0) - (Number(r.deposit) || 0));
+const importCategories = () => [...document.querySelectorAll("#categories option")].map((o) => o.textContent);
 
 let importState = null;
 
-$("#uploadBtn").addEventListener("click", () => { if (state.card.account) $("#importFile").click(); });
+$("#uploadBtn").addEventListener("click", () => { if (state.accounts.length) $("#importFile").click(); });
 $("#importFile").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   e.target.value = ""; // the File object is never kept beyond this read
-  if (!file || !state.card.account) return;
+  if (!file) return;
   const text = await file.text();
-  startImport(text);
+  const guess = guessAccount(text, { accounts: state.accounts, filename: file.name });
+  const accountId = guess.accountId || state.account?.id || state.accounts[0]?.id;
+  if (!accountId) { toast("No account to import into"); return; }
+  // Frozen at file-read time — see renderImportModal's note logic for why.
+  importState = { text, fileName: file.name, guess, autoAccountId: accountId, accountId: null, learned: new Map() };
+  renderAccountSelect($("#impAccount"), accountId);
+  const ok = await loadImportForAccount(accountId);
+  if (ok) $("#impScrim").classList.add("open");
 });
 
-function startImport(text) {
-  const acct = state.card.account;
+$("#impAccount").addEventListener("change", async (e) => {
+  const prev = importState?.accountId;
+  const ok = await loadImportForAccount(e.target.value);
+  if (!ok) e.target.value = prev ?? ""; // bad pairing — fall back, don't leave the modal half-updated
+});
+
+// The same checking-first, grouped-by-type option list the Ledger's account
+// picker uses, built from this page's `state.accounts` (owner-scoped).
+function renderAccountSelect(sel, selectedId) {
+  sel.innerHTML = "";
+  const groups = new Map();
+  for (const a of state.accounts) {
+    const key = a.type || "checking";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(a);
+  }
+  const order = ["checking", "credit_card", "savings", "investment", "loan"];
+  const labels = { checking: "Checking", credit_card: "Credit Cards", savings: "Savings", investment: "Investments", loan: "Loans" };
+  const keys = [...groups.keys()].sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia === -1 ? order.length : ia) - (ib === -1 ? order.length : ib);
+  });
+  for (const key of keys) {
+    const og = document.createElement("optgroup");
+    og.label = labels[key] || (key.charAt(0).toUpperCase() + key.slice(1));
+    for (const a of groups.get(key)) {
+      const opt = document.createElement("option"); opt.value = a.id; opt.textContent = a.name;
+      og.appendChild(opt);
+    }
+    sel.appendChild(og);
+  }
+  sel.value = selectedId ?? "";
+}
+
+// (Re)parse the held file text against `accountId` and refresh the modal.
+// Returns false (and toasts) on a genuine mismatch — e.g. a card export
+// dropped onto a checking account — leaving `importState` on whatever account
+// last parsed successfully rather than closing the modal out from under a
+// mid-review account switch.
+async function loadImportForAccount(accountId) {
+  const acct = state.accountsById.get(accountId);
+  if (!acct) return false;
   let parsed;
   try {
-    parsed = readStatement(text, { accountId: acct.id });
+    parsed = readStatement(importState.text, { accountId });
   } catch (err) {
-    if (err instanceof StatementImportError) { toast(`Import failed: ${err.message}`); return; }
+    if (err instanceof StatementImportError) { toast(`Import failed: ${err.message}`); return false; }
     throw err;
   }
-  if (parsed.needsMapping) { toast("Unrecognized statement format — this issuer isn't supported yet"); return; }
+  if (parsed.needsMapping) { toast("Unrecognized statement format — this issuer isn't supported yet"); return false; }
 
-  // Detection is on the CSV's own header, not the selected card — nothing
-  // stops someone uploading Apple's export while Citi is the active card. A
+  // Detection is on the CSV's own header, not the chosen account — nothing
+  // stops someone picking Citi's card while the file is Apple's export. A
   // mismatch would silently attribute one card's charges to another's ledger.
+  // Empty for checking (no issuer metadata there), so this only ever fires
+  // for cards.
   const acctIssuer = acct.data?.issuer;
-  if (acctIssuer && parsed.issuer !== acctIssuer && !confirm(`This looks like a ${parsed.issuer} statement, but ${acct.name} is a ${acctIssuer} card. Import onto ${acct.name} anyway?`)) return;
+  if (acctIssuer && parsed.issuer !== acctIssuer
+      && !confirm(`This looks like a ${parsed.issuer} statement, but ${acct.name} is a ${acctIssuer} account. Import onto ${acct.name} anyway?`)) {
+    return false;
+  }
 
-  const diff = diffAgainstLedger(parsed.rows, state.card.txns);
+  // `state.allTxns` is the whole household ledger (loadCardLedger fetches it
+  // unfiltered), so any account's existing rows are just a filter away —
+  // no extra round trip for whichever account the file turns out to be.
+  const existing = state.allTxns.filter((t) => t.account_id === accountId);
 
-  // T30: the two passes that run between parsing and showing the modal.
-  //
-  // (1) SUPERSEDE. A projection carries no `external_id` and its date is a
-  //     guess, so neither of `diffAgainstLedger`'s matchers can see it — the
-  //     real charge would land as a brand-new row beside the projection that
-  //     predicted it, counting the month twice. Matching on merchant stem
-  //     inside half a cadence step turns each one into an `update_id` against
-  //     the projection's own row, which the bulk route then overwrites and
-  //     un-flags.
-  // (2) THE RULES. `applyRules` over the fresh rows is what makes the modal
-  //     open pre-categorized. A row no rule claims keeps the issuer's
-  //     first-pass category and, if that was the catch-all, shows as needing an
-  //     answer — never a guess.
-  const sup = supersedeProjections(diff.fresh, state.card.txns, { today: TODAY });
-  const ruled = applyRules(sup.fresh, compiledRules(), { accountId: acct.id });
-  const fresh = sup.fresh.map((r, i) => ({ ...r, description: ruled[i].description, _rule: ruled[i]._rule, _needsCategory: ruled[i]._needsCategory }));
+  // Supersede BEFORE diff, per shared/recurring.js's own contract: a
+  // projection carries no `external_id` and its date is a guess, so neither of
+  // `diffAgainstLedger`'s matchers can see it on their own — the real row has
+  // to be pulled out and matched by merchant stem first, or it lands as a
+  // brand-new row beside the projection that predicted it, counting double.
+  const sup = supersedeProjections(parsed.rows, existing, { today: TODAY });
+  const diff = diffAgainstLedger(sup.fresh, existing);
+
+  // The merchant rules are generic (merchant stem → category), not card-only —
+  // applying them here is what makes the modal open pre-categorized for cards
+  // AND lets a checking row at a merchant the rules already know (a grocery
+  // store, say) come in categorized too. A row no rule claims keeps the
+  // adapter's own first-pass category and, if that was the catch-all, shows as
+  // needing an answer — never a guess.
+  const ruled = applyRules(diff.fresh, compiledRules(), { accountId });
+  const fresh = diff.fresh.map((r, i) => ({ ...r, description: ruled[i].description, _rule: ruled[i]._rule, _needsCategory: ruled[i]._needsCategory }));
 
   importState = {
+    ...importState,
+    accountId,
     issuer: parsed.issuer,
     span: parsed.span,
     rowCount: parsed.rowCount,
@@ -1744,26 +1820,36 @@ function startImport(text) {
       ...x,
       // The real row's category goes through the rules too; the projection's
       // was only ever the merchant's historical category.
-      row: { ...x.row, description: applyRules([x.row], compiledRules(), { accountId: acct.id })[0].description },
+      row: { ...x.row, description: applyRules([x.row], compiledRules(), { accountId })[0].description },
     })),
     duplicates: diff.duplicates,
     conflicts: diff.conflicts.map((c) => ({ ...c, decision: "update" })),
     totals: diff.totals,
     included: new Set(fresh.map((_, i) => i)),
     categories: new Map(fresh.map((r, i) => [i, r.description])),
-    // What the user changed by hand, so confirm can offer to learn it.
-    learned: new Map(),
+    learned: new Map(), // re-parsed rows are fresh objects — stale stem→category pairs don't carry over
   };
+  $("#impAccount").value = accountId;
   renderImportModal();
-  $("#impScrim").classList.add("open");
+  return true;
 }
 
 function renderImportModal() {
   const s = importState;
-  const acct = state.card.account;
+  const acct = state.accountsById.get(s.accountId);
   $("#impTitle").textContent = `Import statement — ${acct.name}`;
   const spanText = s.span.length ? `${s.span[0]} → ${s.span[1]}` : "no rows";
   $("#impSummary").innerHTML = `Detected <b style="color:var(--text)">${s.issuer}</b> · ${spanText} · ${s.rowCount} rows parsed`;
+  // Only describes how the CURRENT selection was arrived at — once the user
+  // picks a different account than the auto-pick, there's no "guess" left to
+  // explain, they made the call.
+  $("#impAccountNote").textContent = s.accountId !== s.autoAccountId
+    ? ""
+    : s.guess?.accountId
+      ? "detected from the file"
+      : s.guess?.issuer
+        ? "couldn't tell which account from the file alone — defaulted below, pick the right one if it's wrong"
+        : "unrecognized issuer — pick the right account below";
 
   const pills = $("#impPills"); pills.innerHTML = "";
   const addPill = (cls, text) => { const sp = document.createElement("span"); sp.className = `pill ${cls}`; sp.textContent = text; pills.appendChild(sp); };
@@ -1805,11 +1891,18 @@ function renderImportModal() {
 
     const catTd = document.createElement("td");
     if (isPay) {
-      catTd.innerHTML = `— <span class="tag">${r.kind === "payment" ? "payment" : "transfer"}</span>`;
+      // A card's payment/transfer rows are one of two fixed labels; a
+      // checking statement's `balance_transfer` rows cover several distinct
+      // ones (Savings, Investments, Credit Card Payment, Loan Payment) — show
+      // what the adapter actually decided rather than collapsing them all to
+      // "transfer". Either way the category is structural, not a guess, so it
+      // stays a tag rather than a select.
+      catTd.innerHTML = `— <span class="tag">${r.description || (r.kind === "payment" ? "payment" : "transfer")}</span>`;
     } else {
       const current = s.categories.get(i) || r.description || "?";
       const sel = document.createElement("select");
-      const options = CARD_IMPORT_CATEGORIES.includes(current) ? CARD_IMPORT_CATEGORIES : [current, ...CARD_IMPORT_CATEGORIES];
+      const cats = importCategories();
+      const options = cats.includes(current) ? cats : [current, ...cats];
       for (const cat of options) {
         const opt = document.createElement("option"); opt.value = cat; opt.textContent = cat; opt.selected = cat === current;
         sel.appendChild(opt);
@@ -1878,8 +1971,11 @@ $("#impScrim").addEventListener("click", (e) => { if (e.target.id === "impScrim"
 
 $("#impConfirm").addEventListener("click", async () => {
   const s = importState;
-  const acct = state.card.account;
+  const acct = s && state.accountsById.get(s.accountId);
   if (!s || !acct) return closeImport();
+  // Confirming reloads BOTH subtabs' ledgers, which would otherwise silently
+  // drop whatever's staged behind either Save button (or an unsaved rule).
+  if (hasAnyPending() && !confirm("Importing reloads both subtabs' ledgers. Discard unsaved changes?")) return;
   const batch = `import-${acct.id}-${s.span[0] || "x"}-${s.span[1] || "x"}-${s.rowCount}`;
   const rows = [];
   for (const i of s.included) {
@@ -1909,9 +2005,20 @@ $("#impConfirm").addEventListener("click", async () => {
       return !hit || hit.description !== cat; // nothing to learn if a rule already says it
     });
     closeImport();
+    // Both subtabs share the ledger, and either could have just been written
+    // to — refresh both rather than branching on which one the import landed
+    // on, then jump to the subtab that shows it.
+    await loadWindow();
     await loadCardLedger();
-    render();
-    toast(`Imported ${res.inserted} new, updated ${res.updated}, skipped ${res.skipped}`);
+    if (acct.type === "credit_card") {
+      state.card.accountId = acct.id;
+      localStorage.setItem("cardsAccount", acct.id);
+      selectCardSlice();
+      if (state.view !== "credit") switchView("credit"); else render();
+    } else {
+      if (state.view !== "debit") switchView("debit"); else render();
+    }
+    toast(`Imported ${res.inserted} new, updated ${res.updated}, skipped ${res.skipped} — onto ${acct.name}`);
     // Learn, once, from whatever was corrected by hand during the review. Still
     // a confirmation, and still staged behind "Save rules".
     if (learned.length) {

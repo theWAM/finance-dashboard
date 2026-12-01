@@ -3,7 +3,7 @@ import { mountTimeframe } from "./timeframe-ui.js";
 import { formatStamp, lastUpdated } from "./shared/stamp.js";
 import { mountPlanNav } from "./nav-plan.js";
 import { askPair, loadTransferIndex, mirrorPlan, newTransferId, pairBadge, signed } from "./pairing.js";
-import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError } from "./shared/statement-import.js";
+import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError, guessAccount } from "./shared/statement-import.js";
 import { supersedeProjections } from "./shared/recurring.js";
 
 mountPlanNav(document.querySelector(".nav"), { view: null });
@@ -169,20 +169,14 @@ const isCard = () => state.account?.type === "credit_card";
 const ACCOUNT_GROUP_LABELS = { checking: "Checking", credit_card: "Credit Cards", savings: "Savings", investment: "Investments", loan: "Loans" };
 const ACCOUNT_GROUP_ORDER = ["checking", "credit_card", "savings", "investment", "loan"];
 
-async function loadAccounts() {
-  const { accounts } = await api("/api/accounts");
-  // Personal scope: show the current person's accounts plus shared ones.
-  const visible = state.currentUser
-    ? accounts.filter((a) => a.owner === state.currentUser || a.owner === "shared")
-    : accounts;
-  state.accounts = visible;
-
-  const sel = $("#account");
+// Fill a <select> with the same checking-first, grouped-by-type optgroups the
+// account picker uses — also what the uploader's account-override dropdown
+// shows, so overriding a guess picks from the same universe switching the
+// Ledger's own account does.
+function renderAccountOptions(sel, accounts, selectedId) {
   sel.innerHTML = "";
-  // A flat list stops being scannable once card accounts join checking (up to
-  // ~5 cards per person) — group by type, checking first.
   const groups = new Map();
-  for (const a of visible) {
+  for (const a of accounts) {
     const key = a.type || "checking";
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(a);
@@ -204,17 +198,34 @@ async function loadAccounts() {
     }
     sel.appendChild(og);
   }
+  sel.value = selectedId ?? "";
+}
+
+// The uploader's fallback when a file's own evidence can't tell which account
+// it belongs to: the same "which account does this person mean by default"
+// preference loadAccounts() uses to pick what the page opens to.
+function preferredAccountId(accounts, owner) {
+  const mine = accounts.filter((a) => a.owner === owner);
+  const pref =
+    mine.find((a) => a.type === "checking") ||
+    [...mine].sort((a, b) => (b.txn_count || 0) - (a.txn_count || 0))[0] ||
+    [...accounts].sort((a, b) => (b.txn_count || 0) - (a.txn_count || 0))[0];
+  return pref?.id ?? null;
+}
+
+async function loadAccounts() {
+  const { accounts } = await api("/api/accounts");
+  // Personal scope: show the current person's accounts plus shared ones.
+  const visible = state.currentUser
+    ? accounts.filter((a) => a.owner === state.currentUser || a.owner === "shared")
+    : accounts;
+  state.accounts = visible;
+
   if (!state.accountId || !visible.some((a) => a.id === state.accountId)) {
-    // Prefer the current person's checking account, then their busiest account,
-    // then the busiest visible account overall.
-    const mine = visible.filter((a) => a.owner === state.currentUser);
-    const pref =
-      mine.find((a) => a.type === "checking") ||
-      [...mine].sort((a, b) => (b.txn_count || 0) - (a.txn_count || 0))[0] ||
-      [...visible].sort((a, b) => (b.txn_count || 0) - (a.txn_count || 0))[0];
-    state.accountId = pref?.id ?? null;
+    state.accountId = preferredAccountId(visible, state.currentUser);
   }
-  sel.value = state.accountId ?? "";
+  renderAccountOptions($("#account"), visible, state.accountId);
+  $("#uploadBtn").disabled = visible.length === 0;
 }
 
 // --- ledger data + staging -------------------------------------------------
@@ -534,10 +545,6 @@ function relabelForAccountType() {
   const ob = Number(state.account?.opening_balance) || 0;
   $("#openingLabel").textContent = card ? "Opening owed" : "Opening balance";
   $("#openingValue").textContent = state.account ? fmt(card ? -ob : ob) : "—";
-  // Cards already have their own uploader on the Credit subtab of This
-  // Paycheck (shared/statement-import.js's card adapters); this one is for
-  // every other account type — checking, savings, investment.
-  $("#uploadBtn").disabled = !state.account || card;
 }
 
 function render() {
@@ -1227,50 +1234,94 @@ function discardPending() {
 
 // --- statement upload + review modal ----------------------------------------
 //
-// The same no-leak guarantee as the Credit subtab's card uploader (decision
-// #27): the file is read with FileReader and parsed in
-// shared/statement-import.js, in this tab, and only already-parsed rows ever
-// leave the browser (POSTed to /api/transactions/bulk). The File object is
-// never stored and the input is cleared the instant it's read.
+// One button for every account type — the old split (a checking-only uploader
+// here, a card-only one on This Paycheck's Credit subtab) made you pick the
+// right page before you'd even picked the file. Now the file picks the
+// account: `guessAccount` reads the statement's header (never the filename —
+// see its own comment) to find the issuer, narrows to the household accounts
+// of the matching type, and uses the filename only to break a tie between two
+// accounts of the SAME type (this household has two Chase cards). A checking
+// export carries no issuer metadata at all, so that case — and any genuine
+// tie the filename doesn't resolve — falls back to the current person's main
+// checking account, shown as a guess you can override before anything is
+// parsed for real.
 //
-// Unlike the card uploader, there is no merchant-rule engine here (`card_rule`
-// is card-specific) and no "payment"/"owed" styling — a checking statement's
-// rows just need a category, which the adapter's own classify() guesses and
-// this modal lets you correct before anything is written.
+// The no-leak guarantee (decision #27) is unchanged: the file is read with
+// FileReader and parsed in shared/statement-import.js, in this tab, and only
+// already-parsed rows ever leave the browser (POSTed to
+// /api/transactions/bulk). The File object is never stored, the input is
+// cleared the instant it's read, and the raw text otherwise only lives in
+// `importState` so switching the account dropdown can re-parse it without
+// asking for the file again.
+//
+// This Paycheck's uploader additionally applies the saved merchant rules
+// (`card_rule`) and offers to learn new ones from a hand-corrected category —
+// the Ledger has no rules-editing surface to stage a learned rule into, so
+// this one stays simpler: every account type gets the same plain review
+// table, categorized by the adapter's own classify() and correctable per row
+// before anything is written.
 
 const signedAmount = (r) => round2((Number(r.withdrawal) || 0) - (Number(r.deposit) || 0));
 
 let importState = null;
 
-$("#uploadBtn").addEventListener("click", () => { if (state.account && !isCard()) $("#importFile").click(); });
+$("#uploadBtn").addEventListener("click", () => { if (state.accounts.length) $("#importFile").click(); });
 $("#importFile").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   e.target.value = ""; // the File object is never kept beyond this read
-  if (!file || !state.account) return;
+  if (!file) return;
   const text = await file.text();
-  startImport(text);
+  const guess = guessAccount(text, { accounts: state.accounts, filename: file.name });
+  const accountId = guess.accountId || preferredAccountId(state.accounts, state.currentUser) || state.accounts[0]?.id;
+  if (!accountId) { toast("No account to import into"); return; }
+  // `autoAccountId` is frozen here — it's what makes the "detected"/"guessed"
+  // note disappear the instant the user picks a different account themselves,
+  // rather than re-evaluating "was this a guess?" against a value that moves.
+  importState = { text, fileName: file.name, guess, autoAccountId: accountId, accountId: null };
+  renderAccountOptions($("#impAccount"), state.accounts, accountId);
+  const ok = await loadImportForAccount(accountId);
+  if (ok) $("#impScrim").classList.add("open");
 });
 
-function startImport(text) {
-  const acct = state.account;
+$("#impAccount").addEventListener("change", async (e) => {
+  const prev = importState?.accountId;
+  const ok = await loadImportForAccount(e.target.value);
+  if (!ok) e.target.value = prev ?? ""; // bad pairing — fall back, don't leave the modal half-updated
+});
+
+// (Re)parse the held file text against `accountId` and refresh the modal.
+// Returns false (and toasts) on a genuine mismatch — e.g. a card export
+// dropped onto a checking account — leaving `importState` on whatever account
+// last parsed successfully rather than closing the modal out from under a
+// mid-review account switch.
+async function loadImportForAccount(accountId) {
+  const acct = state.accounts.find((a) => a.id === accountId);
+  if (!acct) return false;
   let parsed;
   try {
-    parsed = readStatement(text, { accountId: acct.id });
+    parsed = readStatement(importState.text, { accountId });
   } catch (err) {
-    if (err instanceof StatementImportError) { toast(`Import failed: ${err.message}`); return; }
+    if (err instanceof StatementImportError) { toast(`Import failed: ${err.message}`); return false; }
     throw err;
   }
-  if (parsed.needsMapping) { toast("Unrecognized statement format — this account's issuer isn't supported yet"); return; }
+  if (parsed.needsMapping) { toast("Unrecognized statement format — this issuer isn't supported yet"); return false; }
+
+  let existing;
+  try {
+    existing = (await api(`/api/transactions?account_id=${encodeURIComponent(accountId)}`)).transactions;
+  } catch (err) { toast("Couldn't load that account's ledger: " + err.message); return false; }
 
   // Run BEFORE diffAgainstLedger and feed it `fresh` (shared/recurring.js):
   // a projection (a future paycheck/bill staged from This Paycheck's recurring
   // modal) carries no external_id and a guessed date, so the importer's own
   // diff cannot see it — without this step the real row would land beside the
   // projection it predicted instead of replacing it.
-  const sup = supersedeProjections(parsed.rows, state.rows, { today: TODAY });
-  const diff = diffAgainstLedger(sup.fresh, state.rows);
+  const sup = supersedeProjections(parsed.rows, existing, { today: TODAY });
+  const diff = diffAgainstLedger(sup.fresh, existing);
 
   importState = {
+    ...importState,
+    accountId,
     issuer: parsed.issuer,
     span: parsed.span,
     rowCount: parsed.rowCount,
@@ -1282,16 +1333,27 @@ function startImport(text) {
     included: new Set(diff.fresh.map((_, i) => i)),
     categories: new Map(diff.fresh.map((r, i) => [i, r.description])),
   };
+  $("#impAccount").value = accountId;
   renderImportModal();
-  $("#impScrim").classList.add("open");
+  return true;
 }
 
 function renderImportModal() {
   const s = importState;
-  const acct = state.account;
+  const acct = state.accounts.find((a) => a.id === s.accountId);
   $("#impTitle").textContent = `Import statement — ${acct.name}`;
   const spanText = s.span.length ? `${s.span[0]} → ${s.span[1]}` : "no rows";
   $("#impSummary").innerHTML = `Detected <b style="color:var(--text)">${s.issuer}</b> · ${spanText} · ${s.rowCount} rows parsed`;
+  // The note only describes how the CURRENT selection was arrived at. Once the
+  // user picks a different account than the auto-pick, there's no "guess" left
+  // to explain — they made the call.
+  $("#impAccountNote").textContent = s.accountId !== s.autoAccountId
+    ? ""
+    : s.guess?.accountId
+      ? "detected from the file"
+      : s.guess?.issuer
+        ? "couldn't tell which account from the file alone — defaulted below, pick the right one if it's wrong"
+        : "unrecognized issuer — pick the right account below";
 
   const pills = $("#impPills"); pills.innerHTML = "";
   const addPill = (cls, text) => { const sp = document.createElement("span"); sp.className = `pill ${cls}`; sp.textContent = text; pills.appendChild(sp); };
@@ -1390,8 +1452,11 @@ $("#impScrim").addEventListener("click", (e) => { if (e.target.id === "impScrim"
 
 $("#impConfirm").addEventListener("click", async () => {
   const s = importState;
-  const acct = state.account;
+  const acct = s && state.accounts.find((a) => a.id === s.accountId);
   if (!s || !acct) return closeImport();
+  // Confirming reloads the ledger (same as switching the `#account` picker),
+  // which would otherwise silently drop whatever's staged behind Save.
+  if (hasPending() && !confirm("Importing reloads the ledger. Discard unsaved changes?")) return;
   const batch = `import-${acct.id}-${s.span[0] || "x"}-${s.span[1] || "x"}-${s.rowCount}`;
   const rows = [];
   for (const i of s.included) {
@@ -1414,9 +1479,14 @@ $("#impConfirm").addEventListener("click", async () => {
   try {
     const res = await api("/api/transactions/bulk", { method: "POST", body: { account_id: acct.id, owner: acct.owner, import_batch: batch, rows } });
     closeImport();
+    // Jump the Ledger to whatever account the import actually landed on, which
+    // may not be the one it was open to when Upload was clicked — that's the
+    // whole point of letting the file pick the account.
+    state.accountId = acct.id;
+    $("#account").value = acct.id;
     await loadLedger();
     loadSyncStatus();
-    toast(`Imported ${res.inserted} new, updated ${res.updated}, skipped ${res.skipped}`);
+    toast(`Imported ${res.inserted} new, updated ${res.updated}, skipped ${res.skipped} — onto ${acct.name}`);
   } catch (e) {
     toast("Import failed: " + e.message);
     $("#impConfirm").disabled = false;

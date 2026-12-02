@@ -5,6 +5,7 @@ import { mountPlanNav } from "./nav-plan.js";
 import { askPair, loadTransferIndex, mirrorPlan, newTransferId, pairBadge, signed } from "./pairing.js";
 import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError, guessAccount } from "./shared/statement-import.js";
 import { supersedeProjections } from "./shared/recurring.js";
+import { RULE_KIND, applyRules } from "./shared/card-rules.js";
 
 mountPlanNav(document.querySelector(".nav"), { view: null });
 
@@ -133,6 +134,10 @@ function renderUserChip() {
   chip.hidden = false;
 }
 
+function closeWho() {
+  $("#who").hidden = true;
+}
+
 function showWho() {
   const box = $("#whoOptions");
   box.innerHTML = "";
@@ -140,7 +145,8 @@ function showWho() {
     const btn = document.createElement("button");
     btn.className = "who-card";
     btn.innerHTML = `${avatarMarkup(p, "who-photo")}<span class="name">${p.name}</span>`;
-    btn.onclick = () => selectUser(p.id);
+    // Already-active profile: just close, no need to re-select or reload.
+    btn.onclick = () => (p.id === state.currentUser ? closeWho() : selectUser(p.id));
     box.appendChild(btn);
   }
   $("#who").hidden = false;
@@ -153,7 +159,7 @@ async function selectUser(id) {
   // The theme belongs to the person, and this switch doesn't reload — tell the
   // settings panel so it can re-resolve for the newly selected profile.
   window.dispatchEvent(new CustomEvent("userchange", { detail: { id } }));
-  $("#who").hidden = true;
+  closeWho();
   renderUserChip();
   state.accountId = null; // re-default to the newly selected person's account
   await loadAccounts();
@@ -1254,12 +1260,21 @@ function discardPending() {
 // `importState` so switching the account dropdown can re-parse it without
 // asking for the file again.
 //
-// This Paycheck's uploader additionally applies the saved merchant rules
-// (`card_rule`) and offers to learn new ones from a hand-corrected category —
-// the Ledger has no rules-editing surface to stage a learned rule into, so
-// this one stays simpler: every account type gets the same plain review
-// table, categorized by the adapter's own classify() and correctable per row
-// before anything is written.
+// The saved merchant rules (`card_rule` — shared/card-rules.js) are applied
+// here too, the same rules This Paycheck's Credit subtab edits, so "ACH
+// Withdrawal Wells Fargo Bank NA" resolves to "Car Note" on a checking import
+// exactly the way it would on a card one. The Ledger still has no
+// rules-EDITING surface — rules are authored on the Credit subtab — so a
+// merchant with no rule just keeps the adapter's own classify() guess,
+// correctable per row before anything is written, same as always.
+//
+// A row a rule renamed is also the one case `diffAgainstLedger` will flag as
+// a NEAR-duplicate: the same resolved name and amount sitting a few days from
+// an existing row that's never going to share a fingerprint (hand-entered, or
+// entered before this household had a rule for it). That is surfaced in
+// `#impNearDup` and needs a decision per row — overwrite the existing row,
+// add this one as a genuine second occurrence, or skip it — before Import is
+// enabled, rather than silently picking one (#58).
 
 const signedAmount = (r) => round2((Number(r.withdrawal) || 0) - (Number(r.deposit) || 0));
 
@@ -1311,12 +1326,21 @@ async function loadImportForAccount(accountId) {
     existing = (await api(`/api/transactions?account_id=${encodeURIComponent(accountId)}`)).transactions;
   } catch (err) { toast("Couldn't load that account's ledger: " + err.message); return false; }
 
+  // The same merchant rules the Credit subtab edits — resolving "ACH
+  // Withdrawal Wells Fargo Bank NA" to "Car Note" before anything downstream
+  // ever sees the raw bank text, which is what lets both the same-day dedupe
+  // tier AND the near-duplicate tier below recognize it against a
+  // hand-entered or previously-ruled row of the same name.
+  let rules = [];
+  try { rules = (await api(`/api/plan-targets?kind=${RULE_KIND}`)).plan_targets; } catch { rules = []; }
+  const renamed = applyRules(parsed.rows, rules, { accountId });
+
   // Run BEFORE diffAgainstLedger and feed it `fresh` (shared/recurring.js):
   // a projection (a future paycheck/bill staged from This Paycheck's recurring
   // modal) carries no external_id and a guessed date, so the importer's own
   // diff cannot see it — without this step the real row would land beside the
   // projection it predicted instead of replacing it.
-  const sup = supersedeProjections(parsed.rows, existing, { today: TODAY });
+  const sup = supersedeProjections(renamed, existing, { today: TODAY });
   const diff = diffAgainstLedger(sup.fresh, existing);
 
   importState = {
@@ -1329,6 +1353,7 @@ async function loadImportForAccount(accountId) {
     superseded: sup.superseded,
     duplicates: diff.duplicates,
     conflicts: diff.conflicts.map((c) => ({ ...c, decision: "update" })),
+    nearDuplicates: diff.nearDuplicates.map((n) => ({ ...n })),
     totals: diff.totals,
     included: new Set(diff.fresh.map((_, i) => i)),
     categories: new Map(diff.fresh.map((r, i) => [i, r.description])),
@@ -1361,6 +1386,7 @@ function renderImportModal() {
   if (s.duplicates.length) addPill("dup", `${s.duplicates.length} already imported`);
   if (s.conflicts.length) addPill("chg", `${s.conflicts.length} amount changed`);
   if (s.superseded?.length) addPill("chg", `${s.superseded.length} replace a projection`);
+  if (s.nearDuplicates?.length) addPill("near", `${s.nearDuplicates.length} possible duplicate${s.nearDuplicates.length === 1 ? "" : "s"} — review`);
 
   const confHost = $("#impConflicts"); confHost.innerHTML = "";
   for (const c of s.conflicts) {
@@ -1375,6 +1401,28 @@ function renderImportModal() {
     skip.onclick = () => { c.decision = "skip"; renderImportModal(); };
     div.append(info, sp, upd, skip);
     confHost.appendChild(div);
+  }
+
+  // Near-duplicates: this row's resolved name matches an existing row — a
+  // hand entry, or one a past import never had a rule for — at the same
+  // amount, within a week. Not auto-merged (#58): overwrite the existing row
+  // with this one, add this one alongside it as a genuine second occurrence,
+  // or skip importing it.
+  const nearHost = $("#impNearDup"); nearHost.innerHTML = "";
+  for (const n of s.nearDuplicates || []) {
+    const div = document.createElement("div"); div.className = "conflict";
+    const info = document.createElement("span");
+    info.innerHTML = `⚠ "${n.row.source}" ${fmt(Math.abs(signedAmount(n.row)))} already exists ${n.days_apart} day${n.days_apart === 1 ? "" : "s"} away<br>
+      <span class="muted sm">existing: ${n.existing.txn_date} · ${n.existing.source} — new: ${n.row.txn_date} · ${n.row.source}</span>`;
+    const sp = document.createElement("span"); sp.className = "sp";
+    const ov = document.createElement("button"); ov.className = n.decision === "overwrite" ? "btn" : "btn ghost"; ov.textContent = "overwrite";
+    const dup = document.createElement("button"); dup.className = n.decision === "duplicate" ? "btn" : "btn ghost"; dup.textContent = "add duplicate";
+    const skip = document.createElement("button"); skip.className = n.decision === "skip" ? "btn" : "btn ghost"; skip.textContent = "skip";
+    ov.onclick = () => { n.decision = "overwrite"; renderImportModal(); };
+    dup.onclick = () => { n.decision = "duplicate"; renderImportModal(); };
+    skip.onclick = () => { n.decision = "skip"; renderImportModal(); };
+    div.append(info, sp, ov, dup, skip);
+    nearHost.appendChild(div);
   }
 
   const categories = [...document.querySelectorAll("#categories option")].map((o) => o.textContent);
@@ -1441,7 +1489,9 @@ function renderImportTotals() {
     match.style.color = "";
   }
 
-  const n = s.included.size + s.conflicts.filter((c) => c.decision === "update").length;
+  const n = s.included.size
+    + s.conflicts.filter((c) => c.decision === "update").length
+    + (s.nearDuplicates || []).filter((nd) => nd.decision !== "skip").length;
   $("#impConfirm").textContent = `Import ${n} row${n === 1 ? "" : "s"}`;
   $("#impConfirm").disabled = n === 0 && !s.duplicates.some((d) => d.matched_by !== "external_id");
 }
@@ -1474,6 +1524,13 @@ $("#impConfirm").addEventListener("click", async () => {
   for (const x of s.superseded || []) {
     rows.push(toBulkRow(x.row, { update_id: x.update_id }));
   }
+  // Near-duplicates: "overwrite" adopts the existing row (same id, its fields
+  // replaced — identical to a duplicate's adopt_id above), "duplicate" inserts
+  // this row alongside it as its own new row, "skip" writes nothing for it.
+  for (const n of s.nearDuplicates || []) {
+    if (n.decision === "skip") continue;
+    rows.push(toBulkRow(n.row, n.decision === "overwrite" ? { update_id: n.existing.id } : {}));
+  }
   if (!rows.length) { closeImport(); return; }
   $("#impConfirm").disabled = true;
   try {
@@ -1505,6 +1562,7 @@ $("#account").addEventListener("change", (e) => {
 });
 
 $("#userChip").addEventListener("click", showWho);
+$("#who").addEventListener("click", (e) => { if (e.target.id === "who") closeWho(); });
 $("#saveBtn").addEventListener("click", applyPending);
 $("#discardBtn").addEventListener("click", discardPending);
 

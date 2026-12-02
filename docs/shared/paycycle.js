@@ -11,6 +11,35 @@ const parseISO = (s) => { const [y, m, d] = String(s).split("-").map(Number); re
 const toISO = (ms) => new Date(ms).toISOString().slice(0, 10);
 const addDays = (ms, n) => ms + n * DAY;
 const clampDay = (y, m, day) => { const dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate(); return Date.UTC(y, m, Math.min(day, dim)); };
+const PERIOD_DAYS = { weekly: 7, biweekly: 14 };
+
+/**
+ * Snap the most recent paycheck date onto the grid implied by the one before
+ * it, for weekly/biweekly cadences.
+ *
+ * `windowFor`'s weekly/biweekly branch is `anchor + k*period` for every
+ * integer k, so it's a linear function of the anchor: one deposit landing a
+ * few days off-schedule — a holiday-shifted direct deposit is the common
+ * case, e.g. arriving a day early to preempt Thanksgiving — would otherwise
+ * shift EVERY window, past and future, by that same offset. A drift of up to
+ * `tolerance` days is treated as that kind of blip and snapped back to the
+ * expected date; a bigger gap is trusted as a real cadence change.
+ *
+ * @param {string} cadence
+ * @param {string[]} pays  ascending ISO paycheck dates
+ * @param {number} [tolerance]  max days of off-cadence drift to snap (default 3)
+ */
+export function snapAnchor(cadence, pays, tolerance = 3) {
+  const last = pays[pays.length - 1];
+  const period = PERIOD_DAYS[cadence];
+  if (!period || pays.length < 2) return last;
+  const prev = pays[pays.length - 2];
+  const k = Math.round((parseISO(last) - parseISO(prev)) / DAY / period);
+  if (k < 1) return last; // same-day duplicate or irregular history — trust the literal date
+  const expected = toISO(addDays(parseISO(prev), k * period));
+  const drift = Math.abs((parseISO(last) - parseISO(expected)) / DAY);
+  return drift > 0 && drift <= tolerance ? expected : last;
+}
 
 /** The pay window containing `refISO`, for the given cadence + anchor payday. */
 export function windowFor(cadence, anchorISO, refISO) {

@@ -871,8 +871,27 @@ const dayDiff = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000)
  * `matched_by: "transfer_id"`, carrying `adopt_id` so the confirm step can
  * stamp the fingerprint onto the row that already exists — after which the
  * match is exact forever.
+ *
+ * NEAR-DUPLICATES — the hand-entry/import seam (#58). A row the caller has
+ * already renamed via a merchant rule (`row._rule` is set, per
+ * shared/card-rules.js's `applyRules`) carries a NAME the household actually
+ * uses — "Car Note", not "ACH Withdrawal Wells Fargo Bank NA" — so it can be
+ * compared against a hand-entered row of the same name even though the two
+ * were never going to share a fingerprint. But a renamed row is also the one
+ * case where a same-merchant, same-amount, different-DAY coincidence is likely
+ * on purpose (an autopay posts a few days later than the date it was recorded
+ * by hand), so unlike every tier above, this one is never auto-merged: it is
+ * returned as `nearDuplicates`, each carrying a `decision` the caller defaults
+ * to `"overwrite"` and the review modal must let the person change to
+ * `"duplicate"` (insert alongside the existing row — two real charges that
+ * happen to match) or `"skip"` (don't import this row at all). Gating on
+ * `_rule` rather than on every merchant string is deliberate: an un-renamed
+ * "CHIPOTLE 5275" matching an unrelated "CHIPOTLE 5275" nine days later is a
+ * coincidence the raw statement text cannot tell apart from a repeat visit,
+ * and widening this tier to all merchants would flag real, independent
+ * purchases as if they were the same one.
  */
-export function diffAgainstLedger(normalized, existingRows, { transferDays = 3 } = {}) {
+export function diffAgainstLedger(normalized, existingRows, { transferDays = 3, nearDuplicateDays = 7 } = {}) {
   const live = (existingRows || []).filter((r) => !r.deleted_at);
   const byExternal = new Map();
   for (const r of live) if (r.external_id) byExternal.set(r.external_id, r);
@@ -949,17 +968,55 @@ export function diffAgainstLedger(normalized, existingRows, { transferDays = 3 }
     });
   }
 
+  // Near-duplicates: a rule-renamed row (see the doc comment above) whose
+  // resolved name and exact amount match an unclaimed existing row within
+  // `nearDuplicateDays`, on a DIFFERENT day — same-day was already handled,
+  // exactly, by the tier above. Grouped by merchant only (not date), so the
+  // closest-in-time candidate wins one-to-one, same tie-break discipline as
+  // every other tier here.
+  const byMerchant = new Map();
+  for (const r of live) {
+    if (claimed.has(r.id ?? r)) continue;
+    const k = normalizeMerchant(r.source);
+    if (!byMerchant.has(k)) byMerchant.set(k, []);
+    byMerchant.get(k).push(r);
+  }
+  const nearDuplicates = [];
+  const trulyFresh = [];
+  for (const row of reallyFresh) {
+    if (!row._rule) { trulyFresh.push(row); continue; }
+    const pool = (byMerchant.get(normalizeMerchant(row.source)) || []).filter((r) => !claimed.has(r.id ?? r));
+    const amount = signedAmount(row);
+    const cand = pool
+      .filter((r) => Math.abs(signedAmount(r) - amount) < 0.005)
+      .map((r) => ({ r, days: Math.abs(dayDiff(row.txn_date, r.txn_date)) }))
+      .filter(({ days }) => days > 0 && days <= nearDuplicateDays)
+      .sort((a, b) => a.days - b.days)[0];
+    if (cand) {
+      claimed.add(cand.r.id ?? cand.r);
+      nearDuplicates.push({ row, existing: cand.r, days_apart: cand.days, decision: "overwrite" });
+    } else {
+      trulyFresh.push(row);
+    }
+  }
+
   return {
-    fresh: reallyFresh,
+    fresh: trulyFresh,
     duplicates,
     conflicts,
-    counts: { fresh: reallyFresh.length, duplicates: duplicates.length, conflicts: conflicts.length },
+    nearDuplicates,
+    counts: {
+      fresh: trulyFresh.length,
+      duplicates: duplicates.length,
+      conflicts: conflicts.length,
+      nearDuplicates: nearDuplicates.length,
+    },
     // What the review modal's "totals must match the statement" line needs.
     totals: {
       charges: round2(normalized.reduce((a, r) => a + (Number(r.withdrawal) || 0), 0)),
       credits: round2(normalized.reduce((a, r) => a + (Number(r.deposit) || 0), 0)),
-      fresh_charges: round2(reallyFresh.reduce((a, r) => a + (Number(r.withdrawal) || 0), 0)),
-      fresh_credits: round2(reallyFresh.reduce((a, r) => a + (Number(r.deposit) || 0), 0)),
+      fresh_charges: round2(trulyFresh.reduce((a, r) => a + (Number(r.withdrawal) || 0), 0)),
+      fresh_credits: round2(trulyFresh.reduce((a, r) => a + (Number(r.deposit) || 0), 0)),
     },
   };
 }

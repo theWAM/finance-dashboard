@@ -20,7 +20,7 @@
 // THIS table's same-day ordering, something cardSummary deliberately knows
 // nothing about), the staged-edit merge feeding the engine, and the wording.
 
-import { windowFor } from "./shared/paycycle.js";
+import { windowFor, snapAnchor } from "./shared/paycycle.js";
 import { mountPlanNav } from "./nav-plan.js";
 import { mountViewSwitch } from "./view-switch.js";
 import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError, guessAccount } from "./shared/statement-import.js";
@@ -125,17 +125,26 @@ function renderUserChip() {
   $("#userName").textContent = p.name;
   chip.hidden = false;
 }
+function closeWho() {
+  $("#who").hidden = true;
+}
 function showWho() {
   const box = $("#whoOptions"); box.innerHTML = "";
   for (const p of state.people) {
     const b = document.createElement("button"); b.className = "who-card";
     b.innerHTML = (p.avatar ? `<img class="who-photo" src="${p.avatar}" alt="${p.name}">` : `<span class="who-photo initials">${initials(p.name)}</span>`) + `<span class="name">${p.name}</span>`;
-    b.onclick = () => { if (hasAnyPending() && !confirm("Discard unsaved changes?")) return; localStorage.setItem("currentUser", p.id); location.href = "./paycheck.html"; };
+    b.onclick = () => {
+      // Already-active profile: just close, no need to reload the page.
+      if (p.id === state.currentUser) { closeWho(); return; }
+      if (hasAnyPending() && !confirm("Discard unsaved changes?")) return;
+      localStorage.setItem("currentUser", p.id); location.href = "./paycheck.html";
+    };
     box.appendChild(b);
   }
   $("#who").hidden = false;
 }
 $("#userChip").addEventListener("click", showWho);
+$("#who").addEventListener("click", (e) => { if (e.target.id === "who") closeWho(); });
 
 // --- load ------------------------------------------------------------------
 
@@ -234,12 +243,14 @@ $all(".winrange").forEach((b) => b.addEventListener("click", (e) => {
 }));
 $all(".windate").forEach((el) => el.addEventListener("change", (e) => { if (e.target.value) { state.refDate = e.target.value; showWindow(); } }));
 
-// Anchor = most recent paycheck deposit on/before today; else the latest/only; else today.
+// Anchor = most recent paycheck deposit on/before today (snapped onto the
+// cadence grid per snapAnchor, so one early/late deposit doesn't misalign
+// every window); else the latest/only; else today.
 function anchorPaycheck(txns, today) {
   const pays = txns.filter((t) => /paycheck/i.test(t.description || "") && Number(t.deposit) > 0).map((t) => t.txn_date).sort();
   if (!pays.length) return today;
   const past = pays.filter((d) => d <= today);
-  return past.length ? past[past.length - 1] : pays[pays.length - 1];
+  return snapAnchor(state.cadence, past.length ? past : pays);
 }
 
 function clearPending() { state.edits.clear(); state.dels.clear(); state.news = []; addDraft = freshDraft(); }

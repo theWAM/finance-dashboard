@@ -2373,6 +2373,7 @@ function renderRuleControls() {
 }
 
 $("#rulesToggle").addEventListener("click", () => { state.rules.open = !state.rules.open; renderCredit(); });
+$("#recurToggle").addEventListener("click", () => { state.recur.open = !state.recur.open; renderCredit(); });
 $("#rulesDiscardBtn").addEventListener("click", () => { if (!hasRulePending()) return; clearRulePending(); renderCredit(); toast("Rule changes discarded"); });
 $("#rulesSaveBtn").addEventListener("click", async () => {
   if (!hasRulePending()) return;

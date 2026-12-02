@@ -88,7 +88,20 @@ function ensureStyles() {
   .csp-recon { color: var(--neg); font-size: 12px; padding-top: 6px; }
   .chart-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
   .axis-label { fill: var(--muted); font-size: 10px; }
-  .spend-dot { cursor: default; } .spend-dot:hover { r: 6; }`;
+  .spend-dot { cursor: default; } .spend-dot:hover { r: 6; }
+  /* The spending-plan strip, debts, savings and investments are detail a
+     glance at the dashboard doesn't need — collapsed by default behind one
+     disclosure, so the default view is the health strip, the tiles and the
+     chart, nothing else. */
+  .dash-more { margin-bottom: 20px; }
+  .dash-more summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 10px; padding: 13px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); font-weight: 600; font-size: 13px; }
+  .dash-more summary::-webkit-details-marker { display: none; }
+  .dash-more summary::before { content: "▸"; font-size: 10px; color: var(--muted); transition: transform .12s; }
+  .dash-more[open] summary { border-radius: 12px 12px 0 0; }
+  .dash-more[open] summary::before { transform: rotate(90deg); }
+  .dash-more .warn-count { color: var(--warn); font-weight: 600; }
+  .dash-more-body { border: 1px solid var(--line); border-top: none; border-radius: 0 0 12px 12px; padding: 16px; }
+  .dash-more-body h2:first-child { margin-top: 0; }`;
   document.head.appendChild(s);
 }
 
@@ -189,11 +202,16 @@ export function renderDashboard(root, { accounts = [], transactions = [], planTa
       ${tile("Debt paid (YTD)", fmt(ytd.debtPaid))}
       ${cardDebt.cardCount ? tile("Card debt (today)", fmt(cardDebt.total), cardDebt.limitKnown ? `${pct1(cardDebt.utilization * 100)} utilized · ${cardDebt.cardCount} card${cardDebt.cardCount === 1 ? "" : "s"}` : `${cardDebt.cardCount} card${cardDebt.cardCount === 1 ? "" : "s"}`) : ""}
     </div>
-    ${cspSection(cspPlans, people)}
-    ${cardDebtSection(cardDebt, enteredDebt)}
-    ${driftSection("Debts", debts, people, !!onEditPlan)}
-    ${driftSection("Savings goals", drift.filter((d) => d.kind === "savings_goal").sort((a, b) => (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9)), people, !!onEditPlan)}
-    ${driftSection("Investments", drift.filter((d) => d.kind === "investment_cadence"), people, !!onEditPlan)}
+    <details class="dash-more">
+      <summary>Spending plan, debts, goals &amp; investments${warnings.length ? ` · <span class="warn-count">${warnings.length} need${warnings.length === 1 ? "s" : ""} attention</span>` : ""}</summary>
+      <div class="dash-more-body">
+        ${cspSection(cspPlans, people)}
+        ${cardDebtSection(cardDebt, enteredDebt)}
+        ${driftSection("Debts", debts, people, !!onEditPlan)}
+        ${driftSection("Savings goals", drift.filter((d) => d.kind === "savings_goal").sort((a, b) => (a.sortOrder ?? 1e9) - (b.sortOrder ?? 1e9)), people, !!onEditPlan)}
+        ${driftSection("Investments", drift.filter((d) => d.kind === "investment_cadence"), people, !!onEditPlan)}
+      </div>
+    </details>
     <h2>Monthly spending (excl. credit-card &amp; transfers)</h2>
     <div class="chart-card"><svg id="dashSpend" width="100%" height="210" role="img" aria-label="Monthly spending"></svg></div>`;
 

@@ -2,7 +2,10 @@ import { payAnchor as timeframeAnchor, DEFAULT_PRESET, PRESETS } from "./shared/
 import { mountTimeframe } from "./timeframe-ui.js";
 import { formatStamp, lastUpdated } from "./shared/stamp.js";
 import { mountPlanNav } from "./nav-plan.js";
-import { askPair, loadTransferIndex, mirrorPlan, newTransferId, pairBadge, signed } from "./pairing.js";
+import {
+  askPair, loadTransferIndex, mirrorPlan, mirrorPlanFromCard, newTransferId, pairBadge, signed,
+  askMirrorForNew, askMirrorForNewFromCard, askPropagateField, askDeletePairGroup,
+} from "./pairing.js";
 import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError, guessAccount } from "./shared/statement-import.js";
 import { supersedeProjections } from "./shared/recurring.js";
 import { RULE_KIND, applyRules } from "./shared/card-rules.js";
@@ -859,7 +862,7 @@ function rowPairBadge(row) {
     const el = document.createElement("span");
     el.className = "pair-badge paired staged";
     el.textContent = "↔";
-    el.title = `Will be paired with a new row on ${row._mirror.cardName} when you Save.`;
+    el.title = `Will be paired with a new row on ${row._mirror.toAccountName} when you Save.`;
     return el;
   }
   const el = pairBadge(row, { account: state.account, index: state.transfers, accountById: accountById() });
@@ -944,106 +947,34 @@ function advanceEdit(id, field, dir) {
 // writes. The one rule they all enforce: declining leaves a VISIBLY UNPAIRED
 // row — never a pair whose two halves disagree.
 
-const PAIR_FIELDS = new Set(["txn_date", "deposit", "withdrawal", "amount"]);
-const groupFor = (row) => (row?.transfer_id ? state.transfers.groups[row.transfer_id] : null);
-const peerLines = (group, selfId) => (group?.rows || [])
-  .filter((r) => r.id !== selfId)
-  .map((r) => `<li>${r.account_name} · ${r.txn_date} · ${fmt(r.deposit - r.withdrawal)}</li>`).join("");
+// The three questions themselves (mirror a new row / propagate an edit /
+// delete both ends) live in pairing.js now, shared with This Paycheck — see
+// its own header. What stays here is wiring them to THIS page's state: which
+// account is in view, and where the staged answer goes.
 
-/** Offer to mirror a brand-new payment onto the card its `source` names. */
-async function askMirrorForNew(draft) {
-  if (state.transfers.readOnly) return null; // published view: read-only, no offers
-  const plan = mirrorPlan(draft, { account: state.account, accounts: state.accounts });
-  if (plan.ok) {
-    const amt = Math.abs(signed({ deposit: Number(draft.deposit) || 0, withdrawal: Number(draft.withdrawal) || 0 }));
-    const choice = await askPair({
-      title: `Mirror this onto ${plan.card.name}?`,
-      body: `<b>${fmt(amt)}</b> on ${draft.txn_date} leaves ${state.account.name} toward <b>${plan.card.name}</b>.`
-        + ` A payment has two ends, and the other one belongs on the card.`
-        + `<br><span class="pair-note">Both rows save together under one transfer id, or neither saves.</span>`,
-      options: [
-        { value: "mirror", label: `Add both rows`, hint: `${state.account.name} −${fmt(amt)} and ${plan.card.name} +${fmt(amt)}`, primary: true },
-        { value: "solo", label: "Add this row only", hint: "The card side stays missing, and the row is flagged ⚠ unpaired" },
-        { value: "cancel", label: "Cancel", cancel: true },
-      ],
-    });
-    if (choice === "cancel") return "cancel";
-    return choice === "mirror" ? { cardId: plan.card.id, cardName: plan.card.name } : null;
-  }
-  // A card DOES claim this source but its reconciliation forbids a row here.
-  // Worth a sentence: silently not offering looks identical to not noticing.
-  if (plan.card) {
-    const choice = await askPair({
-      title: `Can't mirror onto ${plan.card.name}`,
-      body: `${plan.why}.<br><span class="pair-note">Adding the row here is fine — it just won't get a card-side twin, so it will show as ⚠ unpaired.</span>`,
-      options: [
-        { value: "solo", label: "Add this row only", primary: true },
-        { value: "cancel", label: "Cancel", cancel: true },
-      ],
-    });
-    return choice === "cancel" ? "cancel" : null;
-  }
-  return null;
+/** Offer to mirror a brand-new payment. Works from either side of a movement:
+ * a checking row names its card via `source`; a card row needs the person to
+ * pick which checking account it left. */
+async function askMirrorForNewForView(draft) {
+  const opts = { account: state.account, accounts: state.accounts, readOnly: state.transfers.readOnly };
+  return state.account?.type === "credit_card" ? askMirrorForNewFromCard(draft, opts) : askMirrorForNew(draft, opts);
 }
 
-/**
- * An edit landed on a field that both ends of a movement share. Propagate it,
- * or break the link — those are the only two sound answers, and the second is
- * why declining is safe.
- */
 async function askPropagate(id, field) {
-  if (state.transfers.readOnly) return;
-  if (!PAIR_FIELDS.has(field)) return;
   if (state.propagate.has(id) || state.unlink.has(id)) return; // asked already
   const row = state.rows.find((r) => r.id === id);
-  const group = groupFor(row);
-  if (!group || group.rows.length < 2) return;
-
-  const amountChanged = field !== "txn_date";
-  const split = group.rows.length > 2;
   const merged = { ...row, ...(state.edits.get(id) || {}) };
-  const now = Math.abs(signed({ deposit: Number(merged.deposit) || 0, withdrawal: Number(merged.withdrawal) || 0 }));
-  const was = Math.abs(signed(row));
-
-  const body = `This row is one end of a transfer:<ul class="pair-peers">${peerLines(group, id)}</ul>`
-    + (amountChanged ? `Amount ${fmt(was)} → <b>${fmt(now)}</b>.` : `Date ${row.txn_date} → <b>${merged.txn_date}</b>.`)
-    + (split && amountChanged
-      ? `<br><span class="pair-note">This is a 1:${group.rows.length - 1} split — one payment that arrived as several rows — so a new total can't be divided across them without guessing. Change them individually.</span>`
-      : `<br><span class="pair-note">Leaving only one end changed would make the pair reconcile to nothing, so the other option breaks the link instead.</span>`);
-
-  const options = [];
-  if (!(split && amountChanged)) {
-    options.push({ value: "both", label: "Update both ends", hint: "Keeps the transfer balanced", primary: true });
-  }
-  options.push({ value: "unlink", label: "Change only this row", hint: "Breaks the link; both rows show as ⚠ unpaired" });
-  options.push({ value: "cancel", label: "Undo my edit", cancel: true });
-
-  const choice = await askPair({ title: "This payment is paired", body, options });
+  const choice = await askPropagateField({ row, merged, field, index: state.transfers, readOnly: state.transfers.readOnly });
   if (choice === "both") state.propagate.add(id);
   else if (choice === "unlink") state.unlink.add(id);
-  else {
-    // Undo: drop the staged edit entirely and re-read from the server copy.
-    state.edits.delete(id);
-  }
+  else if (choice === "cancel") state.edits.delete(id); // Undo: drop the staged edit, re-read from the server copy.
   render();
 }
 
 /** Deleting one end of a movement: take both, or leave the survivor unpaired. */
 async function askDeletePair(id) {
-  if (state.transfers.readOnly) return true;
   const row = state.rows.find((r) => r.id === id);
-  const group = groupFor(row);
-  if (!group || group.rows.length < 2) return true;
-  const choice = await askPair({
-    title: "Delete both ends?",
-    body: `This row is one end of a transfer:<ul class="pair-peers">${peerLines(group, id)}</ul>`
-      + `<span class="pair-note">Deleting one end alone leaves the other as money with no counterpart, so it gets unlinked and flagged ⚠ rather than left in a one-sided pair.</span>`,
-    options: [
-      { value: "both", label: "Delete the whole transfer", hint: `${group.rows.length} rows across ${new Set(group.rows.map((r) => r.account_id)).size} accounts`, primary: true },
-      { value: "one", label: "Delete only this row", hint: "The other end survives, unlinked and flagged" },
-      { value: "cancel", label: "Cancel", cancel: true },
-    ],
-  });
+  const choice = await askDeletePairGroup({ row, index: state.transfers, readOnly: state.transfers.readOnly });
   if (choice === "cancel") return false;
   if (choice === "both") state.delPairs.add(id);
   return true;
@@ -1124,13 +1055,13 @@ async function stageAdd() {
   if (!addDraft.txn_date) return toast("Date is required");
   if (!addDraft.deposit && !addDraft.withdrawal) return toast("Enter a deposit or withdrawal");
   const draft = { _tempId: "new-" + (++tempCounter), created_at: new Date().toISOString(), ...addDraft };
-  const mirror = await askMirrorForNew(draft);
+  const mirror = await askMirrorForNewForView(draft);
   if (mirror === "cancel") return;          // the draft stays in the add row
   if (mirror) draft._mirror = mirror;
   state.news.push(draft);
   addDraft = freshDraft();
   render();
-  toast(mirror ? `Row + card-side mirror added (unsaved)` : "Row added (unsaved)");
+  toast(mirror ? `Row + mirror on ${mirror.toAccountName} added (unsaved)` : "Row added (unsaved)");
 }
 
 // --- save / discard --------------------------------------------------------
@@ -1152,7 +1083,7 @@ function renderControls() {
   const mirrors = state.news.filter((x) => x._mirror);
   const bits = [];
   if (mirrors.length) {
-    const where = [...new Set(mirrors.map((m) => m._mirror.cardName))].join(", ");
+    const where = [...new Set(mirrors.map((m) => m._mirror.toAccountName))].join(", ");
     bits.push(`${mirrors.length} mirrored row${mirrors.length === 1 ? "" : "s"} on ${where}`);
   }
   if (state.propagate.size) bits.push(`${state.propagate.size} paired edit${state.propagate.size === 1 ? "" : "s"} will update both ends`);
@@ -1177,12 +1108,14 @@ async function applyPending() {
         continue;
       }
       // One call, one SQLite transaction: both ends land or neither does. A
-      // sequential POST + POST can leave the card side missing if the second
-      // call fails, which is a payment that came out of checking and arrived
-      // nowhere — exactly the state T37 assertion #3 exists to catch.
+      // sequential POST + POST can leave the other side missing if the second
+      // call fails, which is a payment that came out of one account and
+      // arrived nowhere — exactly the state T37 assertion #3 exists to catch.
       const transferId = newTransferId();
-      const plan = mirrorPlan({ ...parent }, { account: state.account, accounts: state.accounts, transferId });
-      if (!plan.ok) throw new Error(`can't mirror onto ${nr._mirror.cardName}: ${plan.why}`);
+      const plan = state.account?.type === "credit_card"
+        ? mirrorPlanFromCard({ ...parent }, { account: state.account, accounts: state.accounts, toAccountId: nr._mirror.toAccountId, transferId })
+        : mirrorPlan({ ...parent }, { account: state.account, accounts: state.accounts, transferId });
+      if (!plan.ok) throw new Error(`can't mirror onto ${nr._mirror.toAccountName}: ${plan.why}`);
       await api("/api/transfers", { method: "POST", body: { transfer_id: transferId, creates: [parent, plan.draft] } });
     }
     for (const [id, fields] of state.edits) {

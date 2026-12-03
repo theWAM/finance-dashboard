@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Finance Dashboard — Reports</title>
+<link rel="stylesheet" href="./theme.css" />
+<link rel="stylesheet" href="./components.css" />
+<!-- Colors live in theme.css. theme-boot.js applies the current PROFILE's theme
+     before the first paint — blocking and classic on purpose: settings.js is a
+     deferred module, so letting it do this would flash the wrong theme on every
+     navigation. -->
+<script src="./theme-boot.js"></script>
+<style>
+  main { padding: 22px 24px 80px; max-width: 980px; }
+  .pagehead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .pagehead h1 { font-size: 20px; margin: 0; }
+  .pagehead .sp { flex: 1; }
+
+  #tfHost { margin-bottom: 4px; }
+  #viewSwitch { margin-bottom: 16px; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+  .card h2 { font-size: 14px; font-weight: 700; margin: 0 0 14px; }
+
+  /* ---- Cash flow: income → net income → spend categories, flat (no bucket
+     grouping — this ledger's categories have no "group" concept, per T50's
+     resolved scope) ---------------------------------------------------- */
+  .flow-stage-label { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 14px 0 6px; }
+  .flow-stage-label:first-child { margin-top: 0; }
+  .sankey-row { display: grid; grid-template-columns: 160px 1fr 110px; align-items: center; gap: 10px; margin-bottom: 7px; font-size: 13px; }
+  .sankey-row .flowbar { height: 22px; border-radius: 5px; background: var(--accent-weak); position: relative; overflow: hidden; }
+  .sankey-row .flowbar > i { display: block; height: 100%; background: var(--accent); }
+  .sankey-row .flowbar > i.pos { background: var(--pos); }
+  .sankey-row .amt { text-align: right; font-variant-numeric: tabular-nums; }
+
+  /* ---- Spending / Income: donut + category legend --------------------- */
+  .donut-wrap { display: flex; gap: 32px; flex-wrap: wrap; align-items: center; }
+  .donut path { stroke: var(--panel); stroke-width: 2; }
+  .donut-total { font-size: 20px; font-weight: 700; fill: var(--text); text-anchor: middle; }
+  .donut-sub { font-size: 10px; fill: var(--muted); text-anchor: middle; }
+  .slice-label { font-size: 11px; font-weight: 700; fill: var(--on-accent); text-anchor: middle; pointer-events: none; }
+  .legend { display: grid; grid-template-columns: auto 1fr auto auto; gap: 7px 14px; align-items: center; font-size: 13px; }
+  .legend .sw { width: 12px; height: 12px; border-radius: 3px; }
+  .legend .amt { font-variant-numeric: tabular-nums; text-align: right; }
+  .legend .pct { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+</style>
+</head>
+<body>
+<header>
+  <nav class="nav">
+    <a href="./">Ledger</a>
+    <a href="./paycheck.html">This Paycheck</a>
+    <a href="./plan.html">Plan</a>
+    <a href="./dashboard.html">Dashboard</a>
+    <a href="./accounts.html">Accounts</a>
+    <a href="./reports.html" class="active">Reports</a>
+  </nav>
+</header>
+<main>
+  <div class="pagehead">
+    <h1>Reports</h1>
+    <span class="sp"></span>
+    <span class="pscope" id="personScope"></span>
+  </div>
+  <div id="tfHost"></div>
+  <div id="viewSwitch"></div>
+  <div id="repRoot"><p class="muted">Loading…</p></div>
+</main>
+<script type="module" src="./nav.js"></script>
+<script type="module" src="./settings.js"></script>
+<script type="module" src="./reports.js"></script>
+</body>
+</html>

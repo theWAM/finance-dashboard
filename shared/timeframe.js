@@ -8,7 +8,7 @@
 // reference date and the pay-cycle anchor are now parameters instead of
 // closed-over state, so a second page can ask the same questions.
 
-import { windowFor, previousWindowFor } from "./paycycle.js";
+import { windowFor, previousWindowFor, snapAnchor } from "./paycycle.js";
 
 const DAY = 86400000;
 // The average Gregorian month, in days (365.25 / 12). Dividing a window's real
@@ -204,7 +204,7 @@ export function payAnchor(transactions = [], { person, today = todayISO() } = {}
   let anchor = today;
   if (pays.length) {
     const past = pays.filter((d) => d <= today);
-    anchor = past.length ? past[past.length - 1] : pays[pays.length - 1];
+    anchor = snapAnchor(cadence, past.length ? past : pays);
   }
   return { cadence, anchor, today };
 }

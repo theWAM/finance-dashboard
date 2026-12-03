@@ -4,6 +4,7 @@
 
 import { live } from "./merge.js";
 import { cardAccounts, cardMeta, cardDebtAsOf, classifyCardRow } from "./cards.js";
+import { accountBalance } from "./metrics.js";
 
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const ym = (iso) => { const [y, m] = String(iso).split("-").map(Number); return y * 12 + (m - 1); };
@@ -95,6 +96,11 @@ export function debtPayoffResult({ id, kind = "debt_payoff", name, owner, owners
     id, kind, name, owner, owners, planValue: planMonthly, actualValue: actualMonthly,
     detail: projected ? `$${actualMonthly}/mo → payoff ~${projected}${bonusNote} (target ${targetMonth || "—"})` : "no payments yet",
     status,
+    // The same three figures `detail` states as prose, as numbers — so a
+    // caller rendering its own layout (T54's Pay down cards) formats them
+    // itself instead of parsing the sentence back apart. `owed` is the balance
+    // the projection ran against, i.e. after any future one-time payments.
+    owed: round2(bal), targetMonth, projectedMonth: projected,
   };
 }
 
@@ -150,6 +156,76 @@ export function cardPayoffDrift(transactions, accounts = [], planTargets = [], {
   });
 }
 
+/**
+ * The same thing `cardPayoffDrift` does for credit cards, for `type: "loan"`
+ * accounts (T54). Added because "Pay down" has to answer *what is the
+ * household paying off*, and answering that with cards only would leave the
+ * auto loan and the student loan — the two largest balances in the ledger —
+ * off the page while the Accounts page shows them in full.
+ *
+ * No new data model: the plan side comes from fields `accounts.data` already
+ * carries for both loans (`monthly_payment`, `maturity`, `apr`), the same
+ * free-form-JSON pattern card metadata uses; a loan whose name/lender/servicer
+ * overlaps a hand-entered `debt_payoff` target's `sources` prefers that
+ * target's numbers and reports `matchedPlanId`, exactly as cards do.
+ *
+ * Two deliberate differences from the card version:
+ *
+ *  - **Balance is taken as of `asOf`, not from the whole ledger.** Loan
+ *    ledgers carry `loan-mirror.js`'s *future* projected payments, so
+ *    `accountBalance(allRows)` is the balance at maturity (≈ $0), not what is
+ *    owed today. Rows are filtered to `≤ asOf` first.
+ *  - **`actualMonthly` is principal paydown, not the payment.** A loan records
+ *    each real payment as a deposit for the full amount plus a withdrawal for
+ *    the interest portion, so the row-pair's net is principal — and principal
+ *    is what the remaining balance is denominated in. Dividing a principal
+ *    balance by a payment that includes interest would project payoff earlier
+ *    than it can happen. Only rows with no `projected` marker count, so the
+ *    mirrored future payments don't inflate the measured cadence.
+ *
+ * @param {Array} transactions  full ledger (any accounts), raw or live
+ * @param {Array} accounts      accounts; `type: "loan"` ones are used
+ * @param {Array} planTargets   plan_targets (any kind; only debt_payoff is used)
+ * @param {{owner?:string, asOf:string}} opts
+ */
+export function loanPayoffDrift(transactions, accounts = [], planTargets = [], { owner = "", asOf }) {
+  const loans = live(accounts).filter((a) => a.type === "loan" && (!owner || a.owner === owner || a.owner === "shared"));
+  const debtTargets = planTargets.filter((pt) => pt.kind === "debt_payoff" && !pt.deleted_at);
+  const rows = live(transactions);
+
+  return loans.map((a) => {
+    const d0 = a.data && typeof a.data === "object" ? a.data : {};
+    const aliases = new Set([a.name, d0.lender, d0.servicer].filter(Boolean));
+    const plan = debtTargets.find((pt) => planSourcesOf(pt.data || {}).some((s) => aliases.has(s)));
+    const d = plan?.data || {};
+
+    const loanRows = rows.filter((t) => t.account_id === a.id);
+    const realToDate = loanRows.filter((t) => t.txn_date <= asOf && !t.projected);
+    // Net the SET, not each row: the payment and its interest portion are two
+    // rows on the same day, so netting per-row and keeping the positive ones
+    // would count the full payment and silently drop the interest.
+    const principalPaid = round2(realToDate.reduce((s, t) => s + (Number(t.deposit) || 0) - (Number(t.withdrawal) || 0), 0));
+    const months = spanMonths(realToDate, asOf);
+    const actualMonthly = round2(Math.max(0, principalPaid) / months);
+
+    // Loan balances are stored negative (a liability); payoff math wants the
+    // positive amount still owed.
+    const owed = round2(-accountBalance(loanRows.filter((t) => t.txn_date <= asOf), a));
+
+    return {
+      ...debtPayoffResult({
+        id: `loan:${a.id}`, name: a.name, owner: a.owner, owners: d.owners,
+        balance: Math.max(0, owed), actualMonthly,
+        planMonthly: Number(d.monthly_payment ?? d0.monthly_payment) || 0,
+        targetDate: d.target_date || d0.maturity || null,
+        bonuses: Array.isArray(d.one_time_payments) ? d.one_time_payments : [],
+        asOf,
+      }),
+      matchedPlanId: plan?.id || null,
+    };
+  });
+}
+
 // Savings goals, with rollover. A goal sums the contributions inside its own
 // [start, deadline] window (incl. future/projected ones — the ledger is a
 // forward projection, so this answers "will the plan fund it by the deadline").
@@ -189,6 +265,13 @@ function computeSavings(planTargets, liveRows, asOf) {
       result.set(g.pt.id, {
         id: g.pt.id, kind: "savings_goal", name: g.pt.name, owner: g.pt.owner, owners: g.d.owners,
         sortOrder: g.d.sort_order, planValue: g.target, actualValue: funded,
+        // `actualValue`/`progress` are the PLAN's funding (they include future,
+        // still-projected contributions — that's the question drift asks).
+        // `savedToDate` is the same sum restricted to rows that have actually
+        // posted, so a caller that wants "how much is in the pot right now"
+        // (T54's Goals cards) doesn't have to re-derive it from `detail`.
+        savedToDate: g.toDate, rolledOver: carryIn,
+        startDate: g.d.start_date || null, endDate: g.d.end_date || null,
         detail: `${Math.round(pct * 100)}% funded by plan${rollNote} · $${g.toDate} saved so far (by ${g.d.end_date})`,
         progress: g.target ? Math.min(1, funded / g.target) : 0, status,
       });

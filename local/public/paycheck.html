@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Finance Dashboard — This Paycheck</title>
 <link rel="stylesheet" href="./theme.css" />
+<link rel="stylesheet" href="./components.css" />
 <!-- Colors live in theme.css. theme-boot.js applies the current PROFILE's theme
      before the first paint — blocking and classic on purpose: settings.js is a
      deferred module, so letting it do this would flash the wrong theme on every
@@ -135,17 +136,35 @@
   .recur-row select, .recur-row input { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--text); font: inherit; }
   .recur-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
 
+  /* T34 — the pairing badge + the pairing question. Lifted verbatim from the
+     Ledger's own stylesheet (index.html) so the two pages render identically;
+     see local/public/pairing.js for why this lives in one shared module. */
+  .pair-badge {
+    display: inline-block; width: 16px; text-align: center; cursor: help;
+    font-size: 12px; font-variant-numeric: tabular-nums; vertical-align: middle;
+  }
+  .pair-badge.paired { color: var(--accent); }
+  .pair-badge.unpaired, .pair-badge.mismatched { color: var(--neg); font-weight: 700; }
+  .pair-badge.solo-ok { color: var(--muted); }
+  .pair-badge.staged { outline: 1px dashed currentColor; border-radius: 4px; }
+  .pair-modal .modal-card { width: min(540px, 94vw); padding: 24px 26px; text-align: left; }
+  .pair-card h2 { font-size: 18px; text-align: left; margin-bottom: 10px; }
+  .pair-card .pair-body { text-align: left; color: var(--text); margin-bottom: 18px; line-height: 1.5; }
+  .pair-note { color: var(--muted); font-size: 12.5px; }
+  ul.pair-peers { margin: 8px 0 12px; padding-left: 20px; color: var(--muted); font-size: 13px; }
+  .pair-options { display: flex; flex-direction: column; gap: 8px; }
+  .pair-opt {
+    display: flex; flex-direction: column; gap: 2px; align-items: flex-start; text-align: left;
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 14px; cursor: pointer; color: var(--text); font: inherit; width: 100%;
+  }
+  .pair-opt:hover { border-color: var(--accent); background: var(--accent-weak); }
+  .pair-opt.primary { border-color: var(--accent); }
+  .pair-opt-label { font-weight: 600; }
+  .pair-opt-hint { color: var(--muted); font-size: 12px; }
+
   /* ---- Credit subtab: card picker, metadata, mini ledger ----------------- */
   .col-owed { width: 130px; }
-  /* The two identities, and the to-date/projected split under them. Same
-     `.coverage` pill and `.proj` warn color the Spending Plan uses, because
-     they are the same two facts about the same ledger. */
-  .cardident { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); margin: -6px 0 16px; }
-  .cardident .line { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
-  .cardident b { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
-  .cardident .proj { color: var(--warn); }
-  .cardident .bad, .cardident .bad b { color: var(--neg); }
-  .cardident a { color: var(--muted); font-size: 11px; }
   /* `hidden` is a low-specificity `display: none`, so the rule that sets
      `display` has to opt out of it explicitly or an empty pill stays on screen. */
   .coverage[hidden] { display: none; }
@@ -238,6 +257,17 @@
   .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); margin-bottom: 16px; }
   .panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 11px 14px; }
   .panel-head h3 { margin: 0; font-size: 14px; font-weight: 700; }
+  /* Recurring + Rules share this one header row — each toggle is a small
+     in-place link rather than a full panel title, so two features cost one
+     thin bar instead of two tall cards. */
+  .panel-head.tools { padding: 6px; gap: 2px; }
+  .tool-toggle { background: none; border: none; color: var(--text); font: inherit; font-weight: 600; font-size: 13px; cursor: pointer; padding: 7px 10px; border-radius: 8px; display: flex; align-items: center; gap: 7px; }
+  .tool-toggle:hover { background: var(--panel-2); }
+  .tool-toggle[aria-expanded="true"] { background: var(--accent-weak); }
+  .tool-toggle[hidden] { display: none; }
+  .tool-toggle .tbadge { font-size: 11px; font-weight: 600; color: var(--muted); background: var(--panel-2); border-radius: 999px; padding: 2px 8px; }
+  .tool-toggle .car { font-size: 9px; color: var(--muted); transition: transform .12s; }
+  .tool-toggle[aria-expanded="true"] .car { transform: rotate(90deg); }
   .panel-body { border-top: 1px solid var(--line); padding: 12px 14px; }
   .panel-note { font-size: 12px; color: var(--muted); line-height: 1.5; }
   table.rules { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
@@ -262,6 +292,9 @@
   .scrim.open { display: grid; }
   .impmodal { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-lg); width: min(820px, 100%); max-height: 88vh; overflow: auto; }
   .impmodal h3 { margin: 0; padding: 15px 18px; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .impacct { display: flex; align-items: center; gap: 10px; padding: 12px 18px 0; }
+  .impacct label { font-size: 12px; color: var(--muted); }
+  .impacct select { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); }
   .pills { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 18px 4px; }
   .pill { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 5px 12px; border: 1px solid var(--line); background: var(--panel-2); }
   .pill.new { border-color: var(--banner-ok-line); color: var(--pos); }
@@ -296,6 +329,8 @@
     <span class="switch">switch</span>
   </button>
   <div class="grow"></div>
+  <button class="btn ghost" id="uploadBtn" disabled title="Upload a statement CSV">⬆ Upload statement</button>
+  <input type="file" id="importFile" accept=".csv" hidden>
 </header>
 
 <main>
@@ -360,20 +395,13 @@
   <div id="creditView" hidden>
     <div id="cardBanner" class="banner" hidden></div>
 
-    <!-- T32: both identities, literally, so they can be checked rather than
-         trusted. `netPurchases − payments (± transfers ± adjustments) =
-         debtChange` and `openingOwed + debtChange = closingOwed` — on the page,
-         not in a tooltip, with the to-date/projected split underneath. -->
-    <div id="cardIdentity" class="cardident" hidden></div>
-
     <div class="cardbar">
       <label class="sm muted" for="cardSelect">Card</label>
       <select id="cardSelect"></select>
       <span id="cardShares"></span>
       <span id="cardCoverage" class="coverage" hidden></span>
       <span class="grow"></span>
-      <button class="btn" id="uploadBtn" disabled>⬆ Upload statement</button>
-      <input type="file" id="importFile" accept=".csv" hidden>
+      <a id="cardLedgerLink" class="sm muted" href="#" title="Opens the Ledger on this card and this pay window" hidden>View in Ledger →</a>
     </div>
 
     <div id="cardEmpty" class="empty" hidden>No cards yet — add one</div>
@@ -408,16 +436,21 @@
         </div>
       </div>
 
-      <!-- T30(c): merchants whose history looks like a subscription on THIS
-           card. Nothing is generated without a click, and what a click
-           generates stages behind Save like every other add. -->
-      <section class="panel" id="recurPanel" hidden>
-        <div class="panel-head">
-          <h3>Looks recurring</h3>
-          <span class="sm muted" id="recurSummaryLine"></span>
+      <!-- T30(b)+(c), merged into one compact bar: recurring-subscription
+           detection and the merchant → category rules used to be two full
+           panels stacked on top of each other, each with its own border and
+           header row. They now share one header; each toggle opens its own
+           body below it, independently. -->
+      <section class="panel" id="toolsPanel">
+        <div class="panel-head tools">
+          <button class="tool-toggle" id="recurToggle" type="button" aria-expanded="false" aria-controls="recurBody" hidden></button>
+          <button class="tool-toggle" id="rulesToggle" type="button" aria-expanded="false" aria-controls="rulesBody"></button>
           <span class="grow"></span>
-          <button class="btn ghost" id="recurToggle">show</button>
         </div>
+
+        <!-- T30(c): merchants whose history looks like a subscription on THIS
+             card. Nothing is generated without a click, and what a click
+             generates stages behind Save like every other add. -->
         <div class="panel-body" id="recurBody" hidden>
           <div class="recurlist" id="recurHits"></div>
           <div class="banner warn" id="staleProjNote" hidden style="margin:12px 0 0"></div>
@@ -427,24 +460,19 @@
             landing beside it.
           </div>
         </div>
-      </section>
 
-      <!-- T30(b): the merchant → category rules, editable where they are used.
-           `plan_targets` rows of kind `card_rule`, staged behind their own Save
-           exactly like the ledger below. -->
-      <section class="panel" id="rulesPanel">
-        <div class="panel-head">
-          <h3>Merchant rules</h3>
-          <span class="sm muted" id="rulesSummary"></span>
-          <span class="grow"></span>
-          <button class="btn ghost" id="applyRulesBtn">Apply to this window</button>
-          <span id="rulesDirtyNote" class="dirty-note" hidden>unsaved rules</span>
-          <button class="btn ghost" id="rulesDiscardBtn" hidden>Discard</button>
-          <button class="btn" id="rulesSaveBtn" disabled>Save rules</button>
-          <button class="btn ghost" id="rulesToggle">show</button>
-        </div>
-        <div class="banner ok" id="ruleOffer" hidden style="margin:0 14px 12px"></div>
+        <!-- T30(b): the merchant → category rules, editable where they are used.
+             `plan_targets` rows of kind `card_rule`, staged behind their own Save
+             exactly like the ledger below. -->
         <div class="panel-body" id="rulesBody" hidden>
+          <div class="toolbar" style="margin:0 0 10px">
+            <span class="grow"></span>
+            <button class="btn ghost" id="applyRulesBtn">Apply to this window</button>
+            <span id="rulesDirtyNote" class="dirty-note" hidden>unsaved rules</span>
+            <button class="btn ghost" id="rulesDiscardBtn" hidden>Discard</button>
+            <button class="btn" id="rulesSaveBtn" disabled>Save rules</button>
+          </div>
+          <div class="banner ok" id="ruleOffer" hidden style="margin:0 0 12px"></div>
           <table class="rules">
             <thead>
               <tr>
@@ -550,6 +578,11 @@
     <div class="pad" style="padding-bottom:0">
       <div class="sm muted" id="impSummary"></div>
     </div>
+    <div class="impacct">
+      <label for="impAccount">Account</label>
+      <select id="impAccount"></select>
+      <span class="sm muted" id="impAccountNote"></span>
+    </div>
     <div class="pills" id="impPills"></div>
     <div id="impConflicts"></div>
     <table class="rev">
@@ -566,6 +599,7 @@
   </div>
 </div>
 
+<script type="module" src="./nav.js"></script>
 <script type="module" src="./settings.js"></script>
 <script type="module" src="./paycheck.js"></script>
 </body>

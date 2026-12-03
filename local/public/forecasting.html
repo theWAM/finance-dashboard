@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Finance Dashboard — Forecasting</title>
+<link rel="stylesheet" href="./theme.css" />
+<link rel="stylesheet" href="./components.css" />
+<!-- Colors live in theme.css. theme-boot.js applies the current PROFILE's theme
+     before the first paint — blocking and classic on purpose: settings.js is a
+     deferred module, so letting it do this would flash the wrong theme on every
+     navigation. -->
+<script src="./theme-boot.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; background: var(--bg); color: var(--text); font-size: 14px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
+  .nav { display: flex; gap: 4px; }
+  .nav a { color: var(--muted); text-decoration: none; padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; }
+  .nav a:hover { color: var(--text); background: var(--panel-2); }
+  .nav a.active { color: var(--text); background: var(--accent-weak); }
+  .grow { flex: 1; }
+  button, select, input { font: inherit; color: inherit; }
+  .btn { background: var(--accent); border: none; color: var(--on-accent); border-radius: 8px; padding: 7px 14px; cursor: pointer; font-weight: 600; }
+  .btn:hover { filter: var(--btn-hover-filter); }
+  .btn.ghost { background: var(--accent-weak); color: var(--text); }
+  .btn[disabled] { opacity: .4; cursor: default; }
+  .dirty-note { color: var(--warn); font-size: 12px; white-space: nowrap; }
+
+  main { padding: 22px 24px 80px; max-width: 1080px; }
+  .pagehead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .pagehead h1 { font-size: 20px; margin: 0; }
+  .pagehead .sp { flex: 1; }
+
+  .fc-layout { display: grid; grid-template-columns: 1fr 300px; gap: 18px; align-items: start; }
+  @media (max-width: 860px) { .fc-layout { grid-template-columns: 1fr; } }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; margin-bottom: 14px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 12px; }
+  .chart-card .headline { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .chart-card .headline .sub { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .axis-label { fill: var(--muted); font-size: 10px; }
+
+  table.yr { border-collapse: collapse; width: 100%; font-size: 13px; }
+  table.yr th { text-align: left; color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  table.yr td { padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  table.yr td.num, table.yr th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  table.yr tbody tr:last-child td { border-bottom: none; }
+
+  .sumline { display: flex; justify-content: space-between; align-items: center; font-size: 13px; padding: 5px 0; }
+  .sumline .sw { width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; display: inline-block; }
+  .summary-total { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .summary-total.neg { color: var(--neg); }
+
+  .field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 12px; }
+  .field label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .03em; }
+  .field .hint { color: var(--muted); font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: 0; }
+  .field input { background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; color: var(--text); width: 100%; font-variant-numeric: tabular-nums; }
+  .field input:focus { outline: none; border-color: var(--accent); }
+  .assume-actions { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+  .divider { height: 1px; background: var(--line); margin: 10px 0 12px; }
+</style>
+</head>
+<body>
+<header>
+  <nav class="nav">
+    <a href="./">Ledger</a>
+    <a href="./paycheck.html">This Paycheck</a>
+    <a href="./plan.html">Plan</a>
+    <a href="./dashboard.html">Dashboard</a>
+    <a href="./forecasting.html" class="active">Forecasting</a>
+  </nav>
+</header>
+<main>
+  <div class="pagehead">
+    <h1>Forecasting</h1>
+    <span class="sp"></span>
+    <span id="dirtyNote" class="dirty-note" hidden>unsaved changes</span>
+    <button id="discardBtn" class="btn ghost" hidden>Discard</button>
+    <button id="saveBtn" class="btn" disabled>Save assumptions</button>
+    <span class="pscope" id="personScope"></span>
+  </div>
+  <div id="fcRoot"><p class="muted">Loading…</p></div>
+</main>
+<div class="toast" id="toast"></div>
+<script type="module" src="./nav.js"></script>
+<script type="module" src="./settings.js"></script>
+<script type="module" src="./forecasting.js"></script>
+</body>
+</html>

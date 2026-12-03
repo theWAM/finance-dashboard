@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Finance Dashboard — Goals</title>
+<link rel="stylesheet" href="./theme.css" />
+<link rel="stylesheet" href="./components.css" />
+<!-- Colors live in theme.css. theme-boot.js applies the current PROFILE's theme
+     before the first paint — blocking and classic on purpose: settings.js is a
+     deferred module, so letting it do this would flash the wrong theme on every
+     navigation. -->
+<script src="./theme-boot.js"></script>
+<style>
+  main { padding: 22px 24px 80px; max-width: 1080px; }
+  button, select, input { font: inherit; color: inherit; }
+  .btn { background: var(--accent); border: none; color: var(--on-accent); border-radius: 8px; padding: 7px 14px; cursor: pointer; font-weight: 600; }
+  .pagehead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .pagehead h1 { font-size: 20px; margin: 0; }
+  .pagehead .sp { flex: 1; }
+
+  /* Goal cards — the layout approved in monarch-mock.html on 2026-12-02. */
+  .goal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; margin-top: 16px; }
+  .goal-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; }
+  .goal-card .ghead { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+  .goal-card .gi { font-size: 22px; line-height: 1.1; }
+  /* `display: block` is load-bearing: .gmid and its two children are spans (so
+     the name can carry the inline avatar stack), and without it the deadline
+     flows onto the end of the title instead of sitting under it. */
+  .goal-card .gt { display: block; font-weight: 700; }
+  .goal-card .gd { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .goal-card .gmid { display: block; flex: 1; min-width: 0; }
+  .goal-card .gamt { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .goal-card .gamt .big { font-size: 16px; font-weight: 800; }
+  .goal-card .gdetail { color: var(--muted); font-size: 11px; margin-top: 6px; }
+  .goal-card.edited { box-shadow: inset 3px 0 0 var(--warn); }
+
+  /* Two-tone bar: the solid fill is money that has actually posted, the pale
+     extension is what the plan's remaining (still projected) contributions
+     add on top. Debt cards use the solid fill only — see goals.js. */
+  .bar-track { height: 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; display: flex; }
+  .bar-track > i { display: block; height: 100%; background: var(--accent); }
+  .bar-track > i.pos { background: var(--pos); }
+  .bar-track > i.warn { background: var(--warn); }
+  .bar-track > i.neg { background: var(--neg); }
+  .bar-track > i.proj { opacity: .32; }
+  .barcap { display: flex; justify-content: space-between; color: var(--muted); font-size: 10px; margin-top: 4px; text-transform: uppercase; letter-spacing: .04em; }
+
+  /* Status pills use the same three colors dashboard-render.js's STATUS map
+     does (--pos / --warn / --neg) over a tint of themselves, rather than the
+     --banner-*-bg pair — theme.css defines an ok and a warn banner background
+     but no "bad" one, and inventing a fourth variable here would put a color
+     outside theme.css where every other color in this app lives. */
+  .pill { font-size: 10px; border-radius: 999px; padding: 2px 9px; font-weight: 700; white-space: nowrap; }
+  .pill.good { background: color-mix(in srgb, var(--pos) 16%, transparent); color: var(--pos); }
+  .pill.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+  .pill.bad  { background: color-mix(in srgb, var(--neg) 16%, transparent); color: var(--neg); }
+  /* A debt with no monthly target and no payoff date — see pillFor() in
+     goals.js for why that is neither "On track" nor a warning. */
+  .pill.none { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
+
+  .av-stack { display: inline-flex; vertical-align: middle; margin-left: 4px; }
+  .av-stack .pav { width: 17px; height: 17px; border-radius: 50%; object-fit: cover; margin-left: -4px; border: 1.5px solid var(--panel); }
+  .av-stack .pav:first-child { margin-left: 0; }
+  .av-stack .pav-i { display: inline-grid; place-items: center; background: var(--accent); color: var(--on-accent); font-size: 9px; font-weight: 700; }
+
+  /* "Allocate funds" — the staged editor on each card. */
+  .alloc { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+  .alloc > summary { cursor: pointer; color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; list-style: none; }
+  .alloc > summary::-webkit-details-marker { display: none; }
+  .alloc > summary::before { content: "▸"; display: inline-block; width: 12px; transition: transform .12s; }
+  .alloc[open] > summary::before { transform: rotate(90deg); }
+  .alloc-body { margin-top: 10px; display: grid; gap: 8px; }
+  .alloc-f { display: grid; grid-template-columns: 1fr 130px; gap: 8px; align-items: center; }
+  .alloc-f label { color: var(--muted); font-size: 12px; }
+  .alloc-f input { width: 100%; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; color: var(--text); }
+  .alloc-f input:focus { outline: none; border-color: var(--accent); }
+  .alloc-f input[type=number] { text-align: right; font-variant-numeric: tabular-nums; }
+  .alloc-note { color: var(--muted); font-size: 11px; }
+  .alloc-note a { color: var(--accent); }
+
+  /* drag-to-reorder (Save up only), same grip affordance as plan.html's table */
+  .drag-grip { cursor: grab; color: var(--muted); font-size: 15px; user-select: none; line-height: 1; padding: 2px 2px 2px 0; }
+  .drag-grip:active { cursor: grabbing; }
+  .goal-card.dragging { opacity: .4; }
+  .goal-card.drag-over { box-shadow: inset 3px 0 0 var(--accent); }
+
+  #viewSwitch { margin-bottom: 2px; }
+  .sectlabel { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 22px 0 0; }
+</style>
+</head>
+<body>
+<header>
+  <nav class="nav">
+    <a href="./">Ledger</a>
+    <a href="./paycheck.html">This Paycheck</a>
+    <a href="./plan.html">Plan</a>
+    <a href="./dashboard.html">Dashboard</a>
+    <a href="./goals.html" class="active">Goals</a>
+  </nav>
+  <div class="grow"></div>
+  <span id="dirtyNote" class="dirty-note" hidden>unsaved changes</span>
+  <button id="discardBtn" class="btn ghost" hidden>Discard</button>
+  <button id="saveBtn" class="btn" disabled>Save goals</button>
+</header>
+<main>
+  <div class="pagehead">
+    <h1>Goals</h1>
+    <span class="sp"></span>
+    <span class="pscope" id="personScope"></span>
+  </div>
+  <span id="viewSwitch"></span>
+  <div id="goalRoot"><p class="muted">Loading…</p></div>
+</main>
+<div class="toast" id="toast"></div>
+<script type="module" src="./nav.js"></script>
+<script type="module" src="./settings.js"></script>
+<script type="module" src="./goals.js"></script>
+</body>
+</html>

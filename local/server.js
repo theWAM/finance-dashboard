@@ -18,6 +18,7 @@ import { auditTransfers, groupNet, signed } from "../shared/transfers.js";
 import { buildSnapshot, parseSnapshot } from "../shared/snapshot.js";
 import { isNewer } from "../shared/merge.js";
 import { formatStamp } from "../shared/stamp.js";
+import { syncLoanLedgers } from "./sync-loan-ledgers.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
@@ -154,16 +155,45 @@ app.patch("/api/accounts/:id", (req, res) => {
   res.json({ account: parseAccount(getAccount(req.params.id)) });
 });
 
+// Soft delete: tombstone the account AND every live transaction on it, so the
+// deletion propagates through sync the same way a transaction delete does and
+// no orphaned row is left pointing at a dead account.
+app.delete("/api/accounts/:id", (req, res) => {
+  const acct = getAccount(req.params.id);
+  if (!acct) return res.status(404).json({ error: "account not found" });
+  const ts = now();
+  db.prepare("UPDATE transactions SET deleted_at = ?, updated_at = ? WHERE account_id = ? AND deleted_at IS NULL")
+    .run(ts, ts, req.params.id);
+  db.prepare("UPDATE accounts SET deleted_at = ?, updated_at = ? WHERE id = ?").run(ts, ts, req.params.id);
+  res.json({ ok: true });
+});
+
 // --- API: transactions -----------------------------------------------------
 
 // GET /api/transactions?account_id=...&owner=...
 // With account_id: returns that account's ledger with a per-account running
 // balance (starting from its opening_balance). Without: the whole ledger with a
 // naive running balance (no single opening balance applies across accounts).
+// Phase 17 / T50: optional `from`/`to`/`category`/`q` filters, applied before
+// the account_id/running-balance branching below — so the Reports page and
+// the Ledger's "All accounts" view (T52) don't have to fetch everything and
+// filter client-side. All four are no-ops when absent, so an unfiltered
+// request behaves exactly as it did before this change.
 app.get("/api/transactions", (req, res) => {
-  const { account_id, owner } = req.query;
+  const { account_id, owner, from, to, category, q } = req.query;
   let rows = liveTxns();
   if (owner) rows = rows.filter((t) => t.owner === owner);
+  if (from) rows = rows.filter((t) => t.txn_date >= from);
+  if (to) rows = rows.filter((t) => t.txn_date <= to);
+  if (category) rows = rows.filter((t) => t.description === category);
+  if (q) {
+    const needle = String(q).toLowerCase();
+    rows = rows.filter((t) =>
+      String(t.source || "").toLowerCase().includes(needle) ||
+      String(t.description || "").toLowerCase().includes(needle) ||
+      String(t.note || "").toLowerCase().includes(needle)
+    );
+  }
 
   if (account_id) {
     const acct = getAccount(account_id);
@@ -645,6 +675,11 @@ app.post("/api/publish", (req, res) => {
   // so every surface reports the same "last updated" moment.
   const publishedAt = new Date().toISOString();
   const commitMsg = `Publish snapshot - ${formatStamp(publishedAt)}`;
+  // Re-amortize wf-auto-loan/student-loan against woody-checking's current
+  // recurring-projection horizon before snapshotting, so the published loan
+  // balances never lag behind what checking already projects paying — see
+  // shared/loan-mirror.js.
+  syncLoanLedgers(db, { commit: true });
   const snapshot = buildSnapshot({
     version, publishedBy, publishedAt,
     people: allRaw("people"),

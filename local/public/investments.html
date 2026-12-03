@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Finance Dashboard — Investments</title>
+<link rel="stylesheet" href="./theme.css" />
+<link rel="stylesheet" href="./components.css" />
+<!-- Colors live in theme.css. theme-boot.js applies the current PROFILE's theme
+     before the first paint — blocking and classic on purpose: settings.js is a
+     deferred module, so letting it do this would flash the wrong theme on every
+     navigation. -->
+<script src="./theme-boot.js"></script>
+<style>
+  main { padding: 22px 24px 80px; max-width: 1080px; }
+  .pagehead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .pagehead h1 { font-size: 20px; margin: 0; }
+  .pagehead .sp { flex: 1; }
+  .btn { background: var(--accent); border: none; color: var(--on-accent); border-radius: 8px; padding: 7px 14px; cursor: pointer; font-weight: 600; }
+  .btn.ghost { color: var(--text); }
+  .btn.sm { padding: 5px 12px; font-size: 12px; }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+  .summary-total { font-size: 22px; font-weight: 800; }
+
+  .inv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin-top: 14px; }
+  .inv-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .inv-card .ih { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  .inv-card .ih .t { font-weight: 700; flex: 1; }
+  .inv-card .ih .inst { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+  .inv-card .own { color: var(--muted); font-size: 11px; margin-bottom: 8px; }
+  .inv-card .bal { font-size: 20px; font-weight: 800; margin-bottom: 8px; }
+  .inv-card .bal.neg { color: var(--neg); }
+  .ln { fill: none; stroke: var(--chart-line); stroke-width: 2; }
+  .inv-card a.btn { display: inline-block; text-decoration: none; margin-top: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <nav class="nav">
+    <a href="./">Ledger</a>
+    <a href="./paycheck.html">This Paycheck</a>
+    <a href="./plan.html">Plan</a>
+    <a href="./dashboard.html">Dashboard</a>
+    <a href="./accounts.html">Accounts</a>
+    <a href="./investments.html" class="active">Investments</a>
+  </nav>
+</header>
+<main>
+  <div class="pagehead">
+    <h1>Investments</h1>
+    <span class="sp"></span>
+    <span class="pscope" id="personScope"></span>
+  </div>
+  <div id="invRoot"><p class="muted">Loading…</p></div>
+</main>
+<script type="module" src="./nav.js"></script>
+<script type="module" src="./settings.js"></script>
+<script type="module" src="./investments.js"></script>
+</body>
+</html>

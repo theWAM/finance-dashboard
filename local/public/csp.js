@@ -408,7 +408,6 @@ function planSectionEl(plan) {
   section.className = "plan-section";
   section.dataset.planId = planKey(plan) || "";
   section.appendChild(planHeadEl(plan));
-  section.appendChild(netWorthEl(plan));
 
   const buckets = (plan.data.buckets || []).slice().sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
   for (const b of buckets) section.appendChild(bucketEl(plan, b));
@@ -427,27 +426,52 @@ function planHeadEl(plan) {
   const head = document.createElement("div");
   head.className = "plan-head";
 
-  const left = document.createElement("div");
-  left.style.display = "flex"; left.style.flexDirection = "column"; left.style.gap = "8px";
-  left.appendChild(nameField(plan));
-  head.appendChild(left);
-
-  const fields = document.createElement("div");
-  fields.className = "plan-fields";
-  fields.appendChild(moneyField("Take-home /mo", plan.data.take_home, (v) => { plan.data.take_home = v; markDirty(plan); render(); }));
-  fields.appendChild(moneyField("Gross /mo", plan.data.gross_monthly, (v) => { plan.data.gross_monthly = v; markDirty(plan); }));
-  head.appendChild(fields);
+  // The essentials, always visible: name, the one target/actual/delta line,
+  // and the remove button. Take-home/gross, net worth, and the reconciliation
+  // arithmetic used to sit right here too — now they're one click away in
+  // planMoreEl, not the first thing the plan says.
+  const top = document.createElement("div");
+  top.className = "plan-head-top";
+  top.appendChild(nameField(plan));
+  top.appendChild(planRollEl(plan));
 
   const actions = document.createElement("div");
   actions.className = "plan-actions";
   const del = document.createElement("button"); del.className = "del"; del.textContent = "×"; del.title = "Remove plan";
   del.onclick = () => removePlan(plan);
   actions.appendChild(del);
-  head.appendChild(actions);
+  top.appendChild(actions);
+  head.appendChild(top);
 
-  head.appendChild(planRollEl(plan));
   head.appendChild(planToolsEl(plan));
+  head.appendChild(planMoreEl(plan));
   return head;
+}
+
+// Take-home/gross, net worth, and the checkable reconciliation arithmetic —
+// set-once-and-forget inputs and the math behind the headline delta, folded
+// behind one disclosure so a plan opens as one line, not a form plus a proof.
+function planMoreEl(plan) {
+  const details = document.createElement("details");
+  details.className = "plan-more";
+  const summary = document.createElement("summary");
+  summary.textContent = "Plan settings & how this reconciles";
+  details.appendChild(summary);
+
+  const body = document.createElement("div");
+  body.className = "plan-more-body";
+
+  const fields = document.createElement("div");
+  fields.className = "plan-fields";
+  fields.appendChild(moneyField("Take-home /mo", plan.data.take_home, (v) => { plan.data.take_home = v; markDirty(plan); render(); }));
+  fields.appendChild(moneyField("Gross /mo", plan.data.gross_monthly, (v) => { plan.data.gross_monthly = v; markDirty(plan); }));
+  body.appendChild(fields);
+
+  body.appendChild(netWorthEl(plan));
+  body.appendChild(planReconEl(plan));
+
+  details.appendChild(body);
+  return details;
 }
 
 // Expand all / Collapse all, plus the one place this page says "per month".
@@ -472,28 +496,22 @@ function planToolsEl(plan) {
 }
 
 // The plan's own target-vs-actual line and its overall status (the worst of
-// its buckets). The per-window provenance sentence this used to carry
-// (preset label, date range, months, excluded-row count, % projected) is
-// gone per Phase 11's "one signal per fact" — the timeframe chip above
-// already names the window, and the colored delta already says whether the
-// plan is on track.
+// its buckets) — the one line that's always on screen now. The per-window
+// provenance sentence this used to carry (preset label, date range, months,
+// excluded-row count, % projected) is gone per Phase 11's "one signal per
+// fact" — the timeframe chip above already names the window, and the colored
+// delta already says whether the plan is on track. Coverage, the reconcile
+// check and the arithmetic behind it moved to planReconEl, behind the "Plan
+// settings & how this reconciles" disclosure.
 function planRollEl(plan) {
   const wrap = document.createElement("div");
   wrap.className = "plan-roll";
-  wrap.style.flexBasis = "100%";
   const nums = document.createElement("span"); nums.className = "nums";
-  const cov = document.createElement("span"); cov.className = "coverage"; cov.hidden = true;
-  const recon = document.createElement("span"); recon.className = "recon-warn"; recon.style.flexBasis = "100%";
-  const foot = document.createElement("div"); foot.className = "plan-foot";
-  wrap.append(nums, cov, recon, foot);
+  wrap.append(nums);
 
   derived.push(() => {
     const v = state.planView.get(planKey(plan));
-    if (!v) {   // a brand-new plan with no owner chosen yet: nothing to measure
-      nums.textContent = ""; nums.title = ""; recon.hidden = true;
-      cov.hidden = true; foot.replaceChildren();
-      return;
-    }
+    if (!v) { nums.textContent = ""; nums.title = ""; return; } // a brand-new plan with no owner chosen yet: nothing to measure
     const targetPct = v.takeHome ? (v.targetMonthly / v.takeHome) * 100 : 0;
     const actualPct = v.takeHome ? (v.actualMonthly / v.takeHome) * 100 : 0;
     nums.innerHTML =
@@ -505,7 +523,24 @@ function planRollEl(plan) {
     // as this plan's own ledger \u2014 so that figure, which the removed note
     // line used to carry, lives on a tooltip instead of a visible line.
     nums.title = closedWindowMonths() == null ? `Averaged over ${fmtMonths(v.months)}` : "";
+  });
+  return wrap;
+}
 
+// Card-data coverage, the reconcile check, and the checkable arithmetic
+// behind it — split out of planRollEl so the headline delta can stand alone
+// and this can live behind a disclosure instead of right under it.
+function planReconEl(plan) {
+  const wrap = document.createElement("div");
+  wrap.className = "plan-recon";
+  const cov = document.createElement("span"); cov.className = "coverage"; cov.hidden = true;
+  const recon = document.createElement("span"); recon.className = "recon-warn"; recon.style.flexBasis = "100%";
+  const foot = document.createElement("div"); foot.className = "plan-foot";
+  wrap.append(cov, recon, foot);
+
+  derived.push(() => {
+    const v = state.planView.get(planKey(plan));
+    if (!v) { recon.hidden = true; cov.hidden = true; foot.replaceChildren(); return; }
     paintCoverage(cov, v);
     paintPlanFoot(foot, v);
 

@@ -135,6 +135,10 @@ const noteFor = (issuer, raw) => `${issuer} · ${raw && String(raw).trim() ? Str
  */
 const APPLE = {
   issuer: "Apple Card",
+  // Which account TYPE this statement belongs to — read by `guessAccount` so
+  // the uploader can narrow its candidates to actual card accounts rather than
+  // every account in the household.
+  accountType: "credit_card",
   // `Amount (USD)` alone identifies this export; `Type` and `Merchant` are
   // required because `classify` cannot work without them, so a lookalike
   // export missing either must fall to the generic mapper rather than be
@@ -192,6 +196,7 @@ const APPLE = {
  */
 const CITI = {
   issuer: "Citi",
+  accountType: "credit_card",
   signature: ["Status", "Date", "Description", "Debit", "Credit"],
   date: { column: "Date", format: "mdy" },
   merchantColumn: "Description",
@@ -226,6 +231,7 @@ const CITI = {
  */
 const CAPITAL_ONE = {
   issuer: "Capital One",
+  accountType: "credit_card",
   signature: ["Transaction Date", "Posted Date", "Card No.", "Debit", "Credit"],
   date: { column: "Transaction Date", format: "iso" },
   merchantColumn: "Description",
@@ -265,6 +271,7 @@ const CAPITAL_ONE = {
  */
 const DISCOVER = {
   issuer: "Discover",
+  accountType: "credit_card",
   signature: ["Trans. Date", "Post Date", "Description", "Amount", "Category"],
   date: { column: "Trans. Date", format: "mdy" },
   merchantColumn: "Description",
@@ -278,6 +285,65 @@ const DISCOVER = {
     let description = mapIssuerCategory("Discover", rec.Category);
     if (description === "Credit Card Payment") description = "Misc"; // the Adore Me refund
     return { kind: amount < 0 ? "refund" : "purchase", description };
+  },
+};
+
+/**
+ * Discover Bank (checking/debit). Not to be confused with the `DISCOVER` card
+ * adapter above — same brand, a completely different export: a DDA statement
+ * with its own signature (`Transaction Type`, `Balance`), split `Debit`/
+ * `Credit` columns, both **positive** (Capital One's convention, not Citi's —
+ * confirmed by the real export: a $200.00 Zelle credit sits in `Credit` with
+ * `Debit` blank, never negative).
+ *
+ * The ledger's `kind`/`description` vocabulary was built for a CARD, where a
+ * "payment" is always a deposit (it pays down debt). On a checking account the
+ * opposite charge leaves: paying a card IS a withdrawal. Tagging that
+ * `kind: "payment"` would make `checkConvention`'s polarity check (2) read a
+ * correct file as inverted, so these rows are tagged `balance_transfer`
+ * instead — exempt from that check, and still enough for
+ * `diffAgainstLedger`'s transfer-matching to adopt an already hand-entered
+ * row rather than duplicate it, which is the whole point: a payment leaving
+ * checking is usually already in the ledger as the parent half of a
+ * `transfer_id` pair the Credit subtab created when it was added.
+ *
+ * No category column at all, same as Citi — so classification here is a small
+ * set of recognizable description patterns (a card/loan autopay, a transfer to
+ * savings or a brokerage, a Zelle, a paycheck) and `Misc` for everything else,
+ * correctable by hand in the review modal.
+ */
+const DISCOVER_BANK = {
+  issuer: "Discover Bank",
+  accountType: "checking",
+  signature: ["Transaction Date", "Transaction Description", "Transaction Type", "Debit", "Credit", "Balance"],
+  date: { column: "Transaction Date", format: "mdy" },
+  merchantColumn: "Transaction Description",
+  categoryColumn: null,
+  amount: { kind: "split", debit: "Debit", credit: "Credit", creditSign: 1 },
+  typeColumn: "Transaction Type",
+  rawNote: () => "",
+  // A checking account's mix of paychecks, bills and transfers is not
+  // reliably "mostly charges" the way a card statement is — the backstop at
+  // check (3) would false-positive on a light-spending, heavy-deposit month.
+  expectMostlyCharges: false,
+  classify(rec, { amount, merchant }) {
+    const out = amount > 0; // money leaving checking
+    if (out && /AUTOPAY|CREDIT\s?CRD|APPLECARD|CITI\s*AUTOPAY|CAPITAL ?ONE|BARCLAY|SYNCB|COMENITY/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Credit Card Payment" };
+    }
+    if (out && /STUDNTLOAN|STUDENT LOAN|MORTGAGE/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Loan Payment" };
+    }
+    if (out && /GOLDMAN SACHS|MARCUS/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Savings" };
+    }
+    if (out && /FID BKG|FIDELITY|VANGUARD|SCHWAB/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Investments" };
+    }
+    if (/ZELLE/i.test(merchant)) return { kind: amount < 0 ? "refund" : "purchase", description: "Zelle" };
+    if (!out && /PAYROLL|PAYCHECK/i.test(merchant)) return { kind: "refund", description: "Paycheck" };
+    if (out && /INSURANCE|\bINS PREM\b/i.test(merchant)) return { kind: "purchase", description: "Bill" };
+    return { kind: amount < 0 ? "refund" : "purchase", description: "Misc" };
   },
 };
 
@@ -298,6 +364,7 @@ const DISCOVER = {
  */
 const CHASE = {
   issuer: "Chase",
+  accountType: "credit_card",
   signature: ["Payment date and details", "Status", "Amount"],
   date: { column: "Payment date and details", format: "dmony" },
   // The date column is also the only description this export has, and it is a
@@ -317,7 +384,7 @@ const CHASE = {
   },
 };
 
-export const ADAPTERS = [APPLE, CITI, CAPITAL_ONE, DISCOVER, CHASE];
+export const ADAPTERS = [APPLE, CITI, CAPITAL_ONE, DISCOVER, DISCOVER_BANK, CHASE];
 
 // ---------------------------------------------------------------------------
 // detectIssuer — on the header SIGNATURE, not the filename
@@ -353,6 +420,65 @@ export function detectIssuer(headerRow) {
     );
   }
   return { issuer: hits[0].issuer, adapter: hits[0], matched: hits[0].signature };
+}
+
+// ---------------------------------------------------------------------------
+// guessAccount — which of the household's accounts a file is probably FOR
+// ---------------------------------------------------------------------------
+
+/**
+ * One upload button has to work for every account in the household, so before
+ * anything is parsed for real (`readStatement` needs an `accountId` just to
+ * fingerprint rows) something has to guess which account that is.
+ *
+ * This is a DIFFERENT question from `detectIssuer`'s, and answered with
+ * different evidence. The issuer is still read off the header alone — the
+ * filename is not trusted to say what the file IS, per `detectIssuer`'s own
+ * comment. But once the issuer narrows things to "a credit_card account whose
+ * `data.issuer` is Discover", the household can still own more than one — this
+ * household has two Chase cards — and nothing in the file's own columns says
+ * which. THAT is what the filename is for here: a tie-breaker over an already
+ * narrowed candidate set, not a way to invent an issuer the header didn't say.
+ *
+ *   guessAccount(text, { accounts, filename })
+ *     → { issuer, accountType, accountId }
+ *
+ * `accountId` is null whenever the guess isn't confident enough to pre-select
+ * on its own — an unrecognized header, or a tie the filename didn't break —
+ * and the caller is expected to fall back to something sane (its own
+ * "main checking account" notion) and let the user override either way. This
+ * never throws: an ambiguous or unrecognized file is exactly the case it
+ * exists to describe, not fail on.
+ */
+export function guessAccount(text, { accounts = [], filename = "" } = {}) {
+  let detected;
+  try {
+    const { header } = parseCsvRecords(text);
+    detected = detectIssuer(header);
+  } catch {
+    detected = null; // an ambiguous-issuer header is still "couldn't tell" here
+  }
+  if (!detected) return { issuer: null, accountType: null, accountId: null };
+
+  const { issuer, adapter } = detected;
+  const type = adapter.accountType || null;
+  const pool = type ? accounts.filter((a) => a.type === type) : accounts.slice();
+  // Cards carry their issuer in `accounts.data.issuer` (seed-cards.js); a
+  // checking export has no such metadata, so the whole type pool is already as
+  // narrow as the file's own evidence gets.
+  let candidates = type === "credit_card" ? pool.filter((a) => a.data?.issuer === issuer) : pool;
+  if (!candidates.length) candidates = pool; // issuer metadata didn't narrow anything — fall back to the type pool
+
+  let best = candidates.length === 1 ? candidates[0] : null;
+  if (!best && candidates.length > 1 && filename) {
+    const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const f = norm(filename);
+    const hints = (a) => [a.owner, a.name, a.data?.last4, ...(a.data?.source_aliases || [])]
+      .filter(Boolean).map(norm).filter(Boolean);
+    const scored = candidates.filter((a) => hints(a).some((h) => f.includes(h)));
+    if (scored.length === 1) best = scored[0];
+  }
+  return { issuer, accountType: type, accountId: best?.id ?? null };
 }
 
 // ---------------------------------------------------------------------------
@@ -745,8 +871,27 @@ const dayDiff = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000)
  * `matched_by: "transfer_id"`, carrying `adopt_id` so the confirm step can
  * stamp the fingerprint onto the row that already exists — after which the
  * match is exact forever.
+ *
+ * NEAR-DUPLICATES — the hand-entry/import seam (#58). A row the caller has
+ * already renamed via a merchant rule (`row._rule` is set, per
+ * shared/card-rules.js's `applyRules`) carries a NAME the household actually
+ * uses — "Car Note", not "ACH Withdrawal Wells Fargo Bank NA" — so it can be
+ * compared against a hand-entered row of the same name even though the two
+ * were never going to share a fingerprint. But a renamed row is also the one
+ * case where a same-merchant, same-amount, different-DAY coincidence is likely
+ * on purpose (an autopay posts a few days later than the date it was recorded
+ * by hand), so unlike every tier above, this one is never auto-merged: it is
+ * returned as `nearDuplicates`, each carrying a `decision` the caller defaults
+ * to `"overwrite"` and the review modal must let the person change to
+ * `"duplicate"` (insert alongside the existing row — two real charges that
+ * happen to match) or `"skip"` (don't import this row at all). Gating on
+ * `_rule` rather than on every merchant string is deliberate: an un-renamed
+ * "CHIPOTLE 5275" matching an unrelated "CHIPOTLE 5275" nine days later is a
+ * coincidence the raw statement text cannot tell apart from a repeat visit,
+ * and widening this tier to all merchants would flag real, independent
+ * purchases as if they were the same one.
  */
-export function diffAgainstLedger(normalized, existingRows, { transferDays = 3 } = {}) {
+export function diffAgainstLedger(normalized, existingRows, { transferDays = 3, nearDuplicateDays = 7 } = {}) {
   const live = (existingRows || []).filter((r) => !r.deleted_at);
   const byExternal = new Map();
   for (const r of live) if (r.external_id) byExternal.set(r.external_id, r);
@@ -823,17 +968,55 @@ export function diffAgainstLedger(normalized, existingRows, { transferDays = 3 }
     });
   }
 
+  // Near-duplicates: a rule-renamed row (see the doc comment above) whose
+  // resolved name and exact amount match an unclaimed existing row within
+  // `nearDuplicateDays`, on a DIFFERENT day — same-day was already handled,
+  // exactly, by the tier above. Grouped by merchant only (not date), so the
+  // closest-in-time candidate wins one-to-one, same tie-break discipline as
+  // every other tier here.
+  const byMerchant = new Map();
+  for (const r of live) {
+    if (claimed.has(r.id ?? r)) continue;
+    const k = normalizeMerchant(r.source);
+    if (!byMerchant.has(k)) byMerchant.set(k, []);
+    byMerchant.get(k).push(r);
+  }
+  const nearDuplicates = [];
+  const trulyFresh = [];
+  for (const row of reallyFresh) {
+    if (!row._rule) { trulyFresh.push(row); continue; }
+    const pool = (byMerchant.get(normalizeMerchant(row.source)) || []).filter((r) => !claimed.has(r.id ?? r));
+    const amount = signedAmount(row);
+    const cand = pool
+      .filter((r) => Math.abs(signedAmount(r) - amount) < 0.005)
+      .map((r) => ({ r, days: Math.abs(dayDiff(row.txn_date, r.txn_date)) }))
+      .filter(({ days }) => days > 0 && days <= nearDuplicateDays)
+      .sort((a, b) => a.days - b.days)[0];
+    if (cand) {
+      claimed.add(cand.r.id ?? cand.r);
+      nearDuplicates.push({ row, existing: cand.r, days_apart: cand.days, decision: "overwrite" });
+    } else {
+      trulyFresh.push(row);
+    }
+  }
+
   return {
-    fresh: reallyFresh,
+    fresh: trulyFresh,
     duplicates,
     conflicts,
-    counts: { fresh: reallyFresh.length, duplicates: duplicates.length, conflicts: conflicts.length },
+    nearDuplicates,
+    counts: {
+      fresh: trulyFresh.length,
+      duplicates: duplicates.length,
+      conflicts: conflicts.length,
+      nearDuplicates: nearDuplicates.length,
+    },
     // What the review modal's "totals must match the statement" line needs.
     totals: {
       charges: round2(normalized.reduce((a, r) => a + (Number(r.withdrawal) || 0), 0)),
       credits: round2(normalized.reduce((a, r) => a + (Number(r.deposit) || 0), 0)),
-      fresh_charges: round2(reallyFresh.reduce((a, r) => a + (Number(r.withdrawal) || 0), 0)),
-      fresh_credits: round2(reallyFresh.reduce((a, r) => a + (Number(r.deposit) || 0), 0)),
+      fresh_charges: round2(trulyFresh.reduce((a, r) => a + (Number(r.withdrawal) || 0), 0)),
+      fresh_credits: round2(trulyFresh.reduce((a, r) => a + (Number(r.deposit) || 0), 0)),
     },
   };
 }

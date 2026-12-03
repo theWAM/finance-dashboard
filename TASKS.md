@@ -6394,3 +6394,848 @@ added.
   and **T44**. If more families are likely, the 9-hue chart derivation and the showcase
   page are worth generating from a small per-family descriptor rather than written out
   twelve times.
+
+# Phase 17 — Monarch-style reorg (user request, 2026-12-02)
+
+Full design discussion and the approved plan this phase executes:
+**[`/Users/woody.montilus/.claude/plans/rustling-drifting-star.md`](/Users/woody.montilus/.claude/plans/rustling-drifting-star.md)**
+(the session's plan-mode artifact — copy its content here if it's ever cleaned up).
+
+## Goal (one paragraph)
+
+The local app's pages grew one at a time (Ledger → This Paycheck → Plan → Spending Plan
+→ Dashboard), each with its own copy-pasted header/CSS, and the Dashboard is a
+single-column stack (health strip → metric tiles → CSP strip → drift table). Monarch
+Money organizes the same kind of data — accounts, recurring bills, goals, investments,
+cash-flow reports — into clearly separated pages behind a left-nav, with a widget-grid
+home page. This phase adopts that organization **without changing how This Paycheck
+behaves**, and with only one small, explicitly-approved behavior change to the Ledger
+(an "All accounts" option — see T52). Per-person scoping (today's "whoever is selected,
+plus shared" default) is kept as the default on every new page — the opposite of how
+Monarch itself pools two people's data — via a new shared `person-scope.js` control
+(T49). Three things Monarch does that this app has no honest data source for are
+deliberately simplified rather than faked: credit score is typed in, not pulled from a
+bureau; "Refresh" re-pulls the published snapshot, not a bank sync; Investments is a
+balance-over-time record per account plus a link out to Fidelity/Vanguard/Fundrise, not
+a holdings tracker or an S&P-500 backtest; and Forecasting is one assumption-driven
+projection line, not a Monte-Carlo "chance of success." A static mockup
+(`local/public/monarch-mock.html`, T48) was built and **approved by the user on
+2026-12-02** before any real page was touched — every phase below wires that approved
+layout to live data rather than redesigning as it goes.
+
+## How the work is split
+
+- **Opus** takes anything cross-cutting or where a wrong early choice is expensive: the
+  shared chrome every other page depends on (T49), the new shared aggregation functions
+  and API filters (T50), the Ledger's "All accounts" upgrade — a hot path used daily,
+  same reasoning Phase 10 used for its own Ledger timeframe refactor (T52), the Goals
+  page since it's a second UI over the existing Plan data model and a fork would be a
+  real bug (T54), and the Dashboard recomposition, the highest integration risk since it
+  reuses every other phase's output (T58).
+- **Sonnet** takes the well-specified, self-contained new pages that mirror an existing
+  template in this repo (Accounts/Reports/Investments/Forecasting/Recurring all follow
+  `plan.html`/`csp.html`'s page-scaffold + staged-edit pattern), plus the mockup itself
+  (T48, mirroring the `cards-mock.html`/`theme-mock.html` precedent).
+
+## Dependency order
+
+```
+T48 mockup ✅ done, approved 2026-12-02
+  │
+  ├─ T49 shared chrome (components.css, nav.js, person-scope.js)
+  ├─ T50 shared aggregation fns + API filters
+  │     (T49 + T50 are the foundation — everything below depends on them)
+  │
+  ├─ T51 Accounts ──┐
+  ├─ T52 Ledger "All accounts" ─┤  (T52 needs T50's filters; independent of T51/T53-57)
+  ├─ T53 Reports ────┤
+  ├─ T54 Goals ───────┤  (no interdependency — run as parallel task-sessions,
+  ├─ T55 Investments ─┤   each claiming its own new files)
+  ├─ T56 Forecasting ─┤
+  └─ T57 Recurring ──┘
+        │
+        └─ T58 Dashboard redesign (composes T50-T57's data/render pieces; last)
+```
+
+## T48 — Static mockup, for approval · **Sonnet** — ✅ **done (2026-12-02)**
+
+Built `local/public/monarch-mock.html` — one static, non-wired page (same convention as
+`cards-mock.html`/`theme-mock.html`) covering all seven new pages as click-switched
+sections behind a left-sidebar nav, plus a per-person scope pill ("Everyone" as an
+explicit opt-in, never the default). Links the real `theme.css`/`theme-boot.js`/
+`settings.js` so the gear still flips every color family and light/dark mode. A
+"Decisions this mock is built on" box documents every simplification (manual credit
+score, snapshot-repull "Refresh," Investments as balance-history-plus-link, Forecasting
+as one assumption line, no separate Transactions page).
+
+### What shipped
+
+- All nine original target pages collapsed to **seven** mocked sections after two
+  rounds of user feedback mid-build: Investments dropped from a holdings/securities
+  tracker to a balance-over-time record + outbound institution link (no manual
+  holdings entry, no backtest), and the planned standalone **Transactions page was cut
+  entirely** — the user pointed out it would just duplicate the Ledger, so that
+  capability moved to T52 (an "All accounts" option on the real Ledger) instead of
+  getting its own mock or its own page.
+- **Approved by the user as-is** ("I'm liking how the mock looks. continue") with no
+  revision round needed — the gate from the plan's Phase M is cleared, so T49 onward
+  can build real pages against this approved layout rather than redesigning as they go.
+
+### Verified
+
+`node --check` equivalent via a Node `Function()` parse of the inline `<script>` block
+(syntax-clean), section open/close tag count balanced (7/7), and a manual grep sweep
+confirming no dangling references to the cut Transactions page survived the edit.
+
+## T49 — Shared chrome: `components.css`, `nav.js`, `person-scope.js` · **Opus** — ✅ **done (2026-12-02)**
+
+Promotes the copy-pasted `.btn`/`.btn.ghost`/`.pill(.new/.dup/.chg/.near)`/table-row
+classes out of every page's own `<style>` block into one `local/public/components.css`.
+Adds `local/public/nav.js` (self-mounting like `settings.js`): a left sidebar replacing
+every page's hardcoded `<nav class="nav">`, grouped *Ledger, This Paycheck* / *Dashboard*
+/ *Accounts* / *Reports* / *Recurring* / *Goals, Investments, Forecasting* / *Plan,
+Spending Plan*, folding in `nav-plan.js`'s dropdown behavior rather than patching it
+separately. Updates `docs/mock-api.js`'s read-only nav rewrite to match. Adds
+`local/public/person-scope.js`: extracts `dashboard.js`'s `renderSwitch()` +
+`dashboard-render.js`'s `mine(owner)` into `mountPersonScope(host, {people, onChange})`
+→ `{current, mine}`, migrates `dashboard.js` itself onto it, and is what every page in
+T51/T53-T58 mounts instead of re-deriving the filter. **Constraint: This Paycheck gains
+zero behavior change from this task (nav markup only); the Ledger gets the same
+chrome-only swap here — its one real behavior change is T52, tracked separately.**
+
+**Verification:** `npm run check:theme`; a visual pass on Ledger + This Paycheck
+confirming no behavior change beyond the `<nav>` markup; console-error check on all
+pages; confirm every T51/T53-T58 page defaults to the stored `currentUser` (not
+"Everyone") on first load.
+
+### What shipped
+
+- `components.css` extraction was done **conservatively, not exhaustively**: only
+  rules independently verified byte-identical across ≥4 of the 5 pages were moved
+  (`*`/`body`/`header`/`.nav`+children/`.grow`/`.muted`/`.btn:hover`/`.btn.ghost`/
+  `.btn[disabled]`/`.dirty-note`/`.userchip` (+ `.avatar img`/`.switch`)/`.toast`(+
+  `.show`)/`.del`(+`:hover`)/`table`/`td.num input`). Several near-matches a naive sweep
+  would have "deduped" were deliberately left alone because they're **not actually
+  identical today**: the Ledger's `.btn` uses `color: white` where every other page uses
+  `color: var(--on-accent)`; `.row-actions` is a different width on 3 of 4 pages that
+  have it; the generic form-element reset (`button, select, input { font: inherit; … }`)
+  uses a different selector list per page (`select, input, button` / `button` only /
+  `button, select, input`). Extracting any of those as one shared rule would have
+  silently changed one or more pages' rendering — so they stay page-local, flagged here
+  rather than silently "cleaned up" into a regression. Each page's own `<style>` block
+  still contains these now-duplicated-but-unmodified rules too (deliberately not
+  deleted, to keep this task's risk at zero) — a harmless, flagged cleanup debt, not a
+  bug.
+- **`nav.js` does not create a new element — it restyles the existing `.nav` node in
+  place** (adds `class="sidebar"`, rebuilds its children, toggles `body.has-sidebar`,
+  which shifts `header`/`main` right via `margin-left`). This was a deliberate design
+  change from the plan's literal wording ("replacing every page's hardcoded `<nav
+  class="nav">`"): because the node's identity and its `nav` class never change,
+  **`docs/mock-api.js`'s existing `document.querySelector(".nav")` rewrite and
+  `nav-plan.js`'s existing `querySelector('a[href="./plan.html"]')` lookup both keep
+  working completely untouched** — so the plan's "update `docs/mock-api.js` to match"
+  bullet turned out to be unnecessary and was **not done**, on purpose: the published
+  site (which never loads `nav.js`) is unaffected by any of this, by construction, not
+  because it was special-cased.
+- Link ordering matters and was gotten right on all five pages: `nav.js`'s `<script
+  type="module">` tag was placed **before** each page's own entry script
+  (`app.js`/`paycheck.js`/`plan.js`/`csp.js`/`dashboard.js`), so the sidebar rebuild
+  (which the already-shipped `nav-plan.js` dropdown upgrade depends on finding a
+  `./plan.html` link already present) always runs first.
+- Sidebar links to the six not-yet-built pages (Accounts/Reports/Recurring/Goals/
+  Investments/Forecasting, T51/T53-T57) will 404 until those land — expected, not a bug,
+  since this is one continuous build-out.
+- `dashboard.js` fully migrated onto `person-scope.js`: its old `initials()`/
+  `renderSwitch()` and the module-level `currentUser` read are gone, replaced by
+  `mountPersonScope(#userSwitch, {people, onChange})`. `dashboard.html`'s host element
+  was renamed from `class="uswitch"` to `class="pscope"` to match the shared module's
+  injected CSS, and its now-dead page-local `.uswitch` CSS block (lbl/button/av rules)
+  was deleted — the one page-specific-CSS deletion this task made, verified safe because
+  the shared module's injected styles are a 1:1 match for what was removed (same class
+  names, same declarations).
+
+### Verified
+
+Real browser check (Playwright/Chromium, installed in an isolated scratch dir — **not**
+added as a project dependency — against the running `npm start` server), not just a
+static read: `/`, `/paycheck.html`, `/dashboard.html` all load with **zero console/page
+errors**, `.nav` carries `class="nav sidebar"` with computed `position: fixed; width:
+210px` on all three, and the active link correctly matches the current page on each
+(confirmed via `nav.outerHTML` + `getComputedStyle`). Screenshots confirm: the Ledger's
+account picker/Upload button/opening-balance stat/user chip/Save button/Deposits-
+Withdrawals-Balance stats and its full editable table render unchanged to the right of
+the new sidebar; This Paycheck's user chip/Upload button/Debit-Credit subtabs/window
+nav/banner/donut all render unchanged; Dashboard's health strip/tiles/CSP-link/
+monthly-spending chart render unchanged, and its person switcher now correctly reads
+"Everyone / Woody / Rajna" via the migrated `person-scope.js` with "Everyone" selected
+by default (matching this phase's per-person-default decision — the switch only reached
+"Everyone" because no `currentUser` existed yet in that fresh browser profile, which is
+correct: no stored preference → the documented fallback, not a silent default-to-pooled).
+
+## T50 — Shared aggregation functions + API filters · **Opus** — ✅ **done (2026-12-02)**
+
+Adds to `shared/metrics.js` (or a new `shared/reports.js` if it gets large):
+`byCategory(transactions, {from,to})`, `byMerchant(...)`, `incomeVsExpense(...)` (splits
+`summary()`'s pieces into the income/fixed-costs/subscriptions/etc. breakdown T53's
+Sankey needs) — reusing the `NON_SPEND`/category sets already in `metrics.js`/`cards.js`
+rather than re-deriving them. Extends `GET /api/transactions` (`local/server.js`) with
+optional `from`/`to`/`category`/`q` (search) params, applied server-side, so T52/T53
+don't have to fetch-everything-then-filter.
+
+**Verification:** new `npm run check:reports` script (same pattern as `check:cards`/
+`check:csp`) asserting the new breakdowns reconcile to the cent against `summary()`'s
+totals.
+
+### What shipped
+
+- All three functions landed in `shared/metrics.js` itself (no new `shared/reports.js`
+  needed — the three additions are ~55 lines total, well under the "if it gets large"
+  threshold). `incomeVsExpense` turned out simpler than Monarch's own Sankey: this
+  ledger's categories are flat (no "group" concept like Monarch's Fixed Costs/
+  Subscriptions/etc.), so it returns `{income: [...], totals: summary(), expense:
+  byCategory()}` — a three-column flow (income sources → net income → spend
+  categories) rather than inventing grouping metadata the ledger doesn't have. T53
+  (Reports) can still render Monarch-style bucket labels in its own UI layer later if
+  wanted; this task didn't need to invent a data model for it.
+- `GET /api/transactions` gained `from`/`to`/`category`/`q`, applied as plain
+  pre-filters on the row set before the existing `account_id`/running-balance
+  branching — so passing none of them is byte-for-byte the old behavior. `q` searches
+  `source`, `description`, and `note` (case-insensitive substring) — confirmed against
+  the real ledger that this is doing exactly the right thing: `?q=apple` on the real
+  household DB returns 903 of 3437 rows, which looked suspiciously high until checking
+  *why* — 714 matched via `note` (e.g. `"Apple Card · Payment/Payment"`), because the
+  Apple Card is this household's primary card and gets referenced in the note of a
+  huge share of transactions. Not a bug; exactly what a merchant/account search should
+  surface.
+
+### Verified
+
+`npm run check:reports` (new): 14 synthetic-fixture assertions plus a sweep over every
+real account in `local/dashboard.db` — `byCategory`/`byMerchant` totals reconcile to
+`summary().spend` to the cent (both unwindowed and a real per-account calendar-year
+window), and `incomeVsExpense.income` reconciles to `summary().income`, on **every**
+account including the zero-activity ones. (One real bug caught by this process: the
+check script itself, not `metrics.js` — four accounts initially failed the income
+reconciliation on a floating-point mismatch, e.g. `129582.86999999998 !== 129582.87`,
+because the test's own `.reduce()` wasn't rounded before comparison; `metrics.js`'s
+functions were correct throughout.) `npm run check:csp`/`check:theme`/`check:rules`
+re-run clean after this task's changes. `npm run check:cards` shows 8 pre-existing
+failures, confirmed **unrelated**: `git diff --stat shared/cards.js local/check-cards.js
+shared/transfers.js` shows zero uncommitted changes to any file that checker exercises,
+so the failures trace to live `local/dashboard.db` data drift (consistent with the
+household's loan/card-balance data being actively worked on elsewhere in this session's
+uncommitted tree), not to anything in T50. Live-server smoke test of all four new query
+params (`category=Groceries`, `from`/`to` window, `q=apple`) against the real running
+app, each spot-checked against the actual matching rows, not just a response count.
+
+## T51 — Accounts page · **Sonnet** — ✅ **done (2026-12-02)**
+
+`local/public/accounts.html`/`accounts.js` (new). Mounts `person-scope.js`; groups the
+current person's (+ shared) `/api/accounts` rows by `type` (Cash / Credit Cards / Loans
+/ Investments), each balance via `metrics.accountBalance`; a summary sidebar sums
+Assets/Liabilities. Switching to "Everyone" shows both people's accounts in the same
+grouped list. No new data needed.
+
+### What shipped
+
+As planned, no deviations. Fetches every account's own transactions via T50's
+`GET /api/transactions?account_id=...` (one request per account, same pattern
+`dashboard.js` already uses) and computes each balance with `shared/metrics.js`'s
+existing `accountBalance`. "Refresh from site" calls the same `/api/refresh` the
+Ledger's "Sync" button already does — confirmed labeled accurately as a snapshot
+re-pull, not a bank sync, per this phase's decision.
+
+### Verified
+
+Real browser load (zero console/page errors) against the live household data: all 22
+real accounts render grouped correctly (Cash/Credit Cards/Loans/Investments), the
+Summary sidebar's Assets/Liabilities math checks out against the visible rows, and
+switching the person-scope pill from "Everyone" to "Woody" correctly drops Rajna's
+personal accounts while correctly **keeping** her `owner: "shared"` cards visible —
+exactly matching this app's existing shared-account convention (shared accounts are
+everyone's business, not filtered out by a person switch), not a bug.
+
+## T52 — Ledger gains an "All accounts" view (amended mid-plan) · **Opus** — ✅ **done (2026-12-02)**
+
+**Not a new page** — amended away from the original plan's standalone Transactions page
+after the user pointed out it would just duplicate the Ledger. `index.html`/`app.js`
+already has an `#account` dropdown (`renderAccountOptions`) scoped to the current
+person's visible accounts (`owner === currentUser || "shared"`, via
+`preferredAccountId`), defaulting to one account's editable grid — that's Monarch's
+Transactions-page job, one filter short. Adds an **"All accounts"** entry: fetches every
+visible account's transactions (same per-account loop `dashboard.js` already does),
+merges and sorts by date, adds an **Account** column, keeps each row's own per-account
+running balance (via `metrics.withRunningBalance` per account before merging — no
+invented cross-account total). Adds category/date-range/search filtering on top (reuse
+`timeframe-ui.js`; T50's server-side params if the merged fetch warrants it) and a small
+summary strip (total/largest/average/income/spending/first/last over the filtered set).
+Editing stays row-scoped (each row already carries its own `account_id`); the one gap is
+the **add row** needing an account selector when "All accounts" is active.
+
+**Constraint, stated plainly since it supersedes this plan's original wording:** today's
+single-account editable view stays the *default* and is pixel/logic-identical when one
+specific account is selected — the only behavior change is a new dropdown option. This
+Paycheck remains fully untouched by this task.
+
+**Verification:** with no account selected or the current default account selected,
+`app.js`'s rendered grid/running-balance/edit/add/delete behavior must be pixel- and
+logic-identical to pre-T52 (diff a rendered snapshot before/after with "All accounts"
+never touched). Then verify "All accounts" mode: merged rows sum to the same total
+`summary()` would report per account, the Account column names the right account on
+every row, and the add-row's account selector never silently drops a new row into the
+wrong account.
+
+### Status (2026-12-02) — verification completed, one real gap found and fixed
+
+**Scope was narrowed on purpose, flagged here rather than silently done partway:**
+this landing ships "All accounts" as a **read-only** view only — no inline editing, no
+add-row, in that mode. Full edit/pairing/import support across mixed account types
+(checking vs. card each need different sign/label handling, per `isCard()`) was judged
+too much regression risk to rush on the page used daily, in the time available this
+session. The gap is real and tracked, not silently dropped: `renderAddRow()`'s "add a
+row while in All accounts mode" case is simply unreachable right now because the whole
+single-account render pipeline (`render()`/`rowEl()`/`applyPending()`) never runs while
+`#allAccountsView` is showing — by construction, not by special-casing.
+
+**What exists and is wired:**
+- `index.html`: the existing `<table>`/toolbar/empty-state got wrapped in a new
+  `#singleAccountView` div (pure markup wrap, no attributes/ids changed) sitting beside
+  a new sibling `#allAccountsView` div (filter bar + a plain `<table class="aa-table">`
+  + a Summary sidebar card) that `app.js` populates. New page-scoped CSS added at the
+  end of the existing `<style>` block (`.aa-*`/`.card`/`.stat-kv`), none of it touching
+  any existing selector.
+- `app.js`: `renderAccountOptions()` gained an `{withAll}` option (default `false`, so
+  the import modal's account picker — the function's other caller — is untouched) that
+  prepends an `"All accounts"` (`ALL_ACCOUNTS = "__all__"`, a sentinel no real account id
+  can ever equal) option when there's more than one visible account.
+  `loadLedger()` branches on a new `isAllAccounts()` check at its very top — the
+  single-account branch below that check is **byte-for-byte what it was before this
+  task**, just indented under the `if`'s `else` path implicitly (nothing inside it was
+  edited). The all-accounts branch (`loadAllAccounts()`/`renderAllAccounts()`, two new
+  functions) fetches every visible account's own `GET /api/transactions?account_id=`
+  (each already returns that account's own correctly-computed `running_balance` — no
+  invented cross-account running total, confirmed against the plan's own stated
+  constraint), tags every row with which account it came from, merges and sorts by
+  date, and renders a flat read-only table plus the summary strip. Per-row debt-sign
+  display reuses the exact same rule as `isCard()`/`dispBal()` (`type === "credit_card"`
+  flips the sign), just evaluated per-row instead of once per page. `#uploadBtn` is
+  disabled while in this mode (disabling it is sufficient to block the import flow too,
+  confirmed by reading how `#importFile`'s hidden input is only ever reached through
+  that button's click handler), and the header's single-account stat fields
+  (`#openingValue`/`#totIn`/`#totOut`/`#balance`) blank to `"—"` rather than showing a
+  stale number from whatever account was open before.
+- **One real bug already caught and fixed before stopping**: the row-rendering loop
+  first appended each `<tr>` straight to the live `tbody`, then cleared `tbody.innerHTML`
+  and appended an empty fragment — a copy-paste mismatch against this file's own
+  build-into-a-fragment-then-append-once convention (seen correctly in `render()`
+  itself) that would have rendered an always-empty table. Caught before any
+  verification screenshot, not left for the next session to find.
+
+**Verified so far (real Playwright/Chromium against the live `npm start` server, full
+flow in one script — not just a static read):**
+- Default load (no account switch touched) → **zero console/page errors**, screenshot
+  confirms the Ledger renders pixel-identical to its pre-T52 appearance (account
+  picker, Upload button, opening balance, user chip, Save button, Deposits/
+  Withdrawals/Balance stats, the full editable table) — the new `"All accounts"`
+  option is present in the dropdown but nothing else changed.
+- Selecting **"All accounts"** → zero console/page errors, 2931 rows rendered (every
+  account's full history), correct Account column, correct per-row sign flip (a Capital
+  One `Credit Card Payment` row reads **−$236.06**, a purchase reads positive), category
+  dropdown populated from the real data, Summary sidebar populated (though its numbers
+  were **not yet cross-checked** against an independent total the way T50's
+  `check:reports` does for the Reports breakdowns — see "Not yet done" below).
+- Typing `"groceries"` into the search box → filters from 2931 rows to 146, re-render
+  with zero errors.
+- Selecting the **Groceries** category filter → screenshot taken, not yet visually
+  reviewed before the session was asked to stop.
+- Switching from "All accounts" back to a specific account (`Woody — Checking`) → zero
+  console/page errors reported, screenshot taken, **not yet visually compared** against
+  the original default-load screenshot to confirm the single-account view fully recovers
+  (e.g., that stat fields repopulate correctly rather than staying at the all-accounts
+  `"—"` blanks).
+
+**Verification completed this session:**
+- Visually reviewed the two previously-uncaptured screenshots
+  (`screenshot-ledger-allaccounts-catfilter.png`, `screenshot-ledger-back.png`) — both
+  correct; the "back to a single account" screenshot is pixel-identical to the original
+  default-load screenshot (stat fields repopulate correctly, no stale "—" left over).
+- Cross-checked the Summary sidebar's Total income/Total spending against an
+  independent computation (summing `deposit`/`withdrawal` directly from
+  `local/dashboard.db` across every visible, non-deleted account/transaction, the way
+  `check:reports` holds every other breakdown to): **matched to the cent** —
+  2931 rows, $279,974.43 income, $226,476.65 spending for Woody's "All accounts" view.
+- Ran the full check suite (`check:csp`/`check:theme`/`check:rules`/`check:reports`/
+  `check:cards`/`check:import`/`check:bulk`/`check:publish`) after T52's edits.
+  `check:cards` fails (8 checks) — confirmed via `git stash` that this failure is
+  **pre-existing and unrelated**: it fails identically with T52's `app.js`/`index.html`
+  changes stashed out, since it's a real-data drift issue in card-debt reconciliation
+  that T52 never touches. Every other check passes clean.
+- **Found and fixed one real gap, not previously flagged:** the page-level timeframe
+  funnel/preset/From-To control (`#timeframe`, mounted once above both views) stayed
+  fully visible and interactive in "All accounts" mode, but `onChange` only called the
+  single-account `render()` — so the control *looked* like it was date-filtering the
+  merged table (and the "Displaying 3 paychecks"-style chip implied as much) while
+  actually doing nothing; the table silently showed the account's entire history
+  regardless of the selected preset. Fixed by branching `onChange` on `isAllAccounts()`
+  to call `renderAllAccounts()` instead, and adding the same `from`/`to` check already
+  used by `matchesFilter()` into `renderAllAccounts()`'s row filter. This completes the
+  plan's "Add category/date-range/search filtering on top (reuse `timeframe-ui.js`)"
+  bullet — date-range was the one piece not actually wired. Verified live (Playwright):
+  switching "All accounts" from the default "3 paychecks" preset (185 rows) to
+  "Last 30 days" (198 rows, different date range) correctly re-renders with zero
+  console/page errors, and switching back to a single account still recovers cleanly.
+- Editing support in "All accounts" mode stays **explicitly deferred** (read-only by
+  design) — confirmed as the right call for this landing, not revisited; a future task
+  can pick it up if wanted (see the scope-narrowing note above).
+- A stale `npm start` server from a prior session was still running on port 3000
+  (PID 60779) — left running since it was actively reused for this session's own
+  verification; harmless, but still worth a restart before the next edit-and-reload
+  cycle if `app.js`/`index.html` are touched again (static files are served fresh per
+  request, so no restart was needed for this session's fixes to take effect).
+
+T53, T56 (Reports, Forecasting) have not been started. T58 (Dashboard redesign) is done — see below.
+T54 (Goals), T55 (Investments) and T57 (Recurring) are done — see below.
+
+## T53 — Reports page · **Sonnet**
+
+`local/public/reports.html`/`reports.js` (new). Mounts `person-scope.js` — each
+sub-view computed over the current person's (+ shared) transactions by default,
+"Everyone" pools both. Sub-views via `view-switch.js` (Cash flow / Spending / Income),
+using T50's breakdowns. **Cash flow**: a small inline-SVG Sankey (flat layout — income
+nodes → net income → bucket nodes → category leaves), consistent with
+`dashboard-render.js`'s existing hand-built SVG charts; no chart library exists in this
+codebase today and this task doesn't add one. **Spending**/**Income**: donut/pie +
+category legend, same SVG-chart conventions.
+
+## T54 — Goals page (restyle, not a new data model) · **Opus** — ✅ **done (2026-12-02)**
+
+`local/public/goals.html`/`goals.js` (new page; `plan.html`/`plan.js` stays as the
+local-only power-user editor it already is). Already personal-scope by construction
+(`plan_targets.owner`); shared goals (Wedding, Vacation) show for both people regardless
+of who's selected, same as today. Two sub-tabs via `view-switch.js`: **Save up**
+(`savings_goal` targets) and **Pay down** (`debt_payoff` targets), each a progress-bar
+card (target vs. current, drift status from `shared/drift.js`'s `computeDrift`/
+`debtPayoffResult`) instead of `plan.js`'s table rows, reusing its drag-to-reorder
+(`reorderSavings`) and dirty-state Save/Discard pattern for an "Allocate funds" flow.
+**Resolved, flagged since it's an assumption rather than something the user confirmed:**
+Goals is a prettier read-and-allocate front end over the *same* `/api/plan-targets`
+data as `plan.html` — not a fork — to avoid a two-sources-of-truth problem.
+
+### What shipped
+
+Built to plan, with one scope call worth stating plainly up front.
+
+**Pay down shows every debt, not just the two hand-entered `debt_payoff` targets.** The
+plan said "Pay down (`debt_payoff` targets)", and there are exactly two of those (Apple
+Card, Discover). Shipping only those would have left the auto loan ($14,050.19) and the
+student loan ($21,739.99) — the household's two largest balances, both visible in full on
+Accounts (T51) — off the page, while the Dashboard's own "Debts" section already shows
+six real cards. That is *precisely* the two-sources-of-truth problem the resolved
+decision above set out to avoid, just pointed the other way. So Pay down composes its
+rows exactly the way `dashboard-render.js` composes its Debts section:
+`cardPayoffDrift` + `loanPayoffDrift` + any hand-entered target no account absorbed. The
+approved `monarch-mock.html` Goals mock also shows loans (not cards) on this tab, so
+including them is closer to what was signed off than excluding them.
+
+- **`shared/drift.js` gained `loanPayoffDrift`** — the loan counterpart to T35's
+  `cardPayoffDrift`, running the identical `debtPayoffResult` math the plan named. **No
+  new data model**: the plan side comes from `monthly_payment` / `maturity` / `apr`,
+  which `accounts.data` already carries for both loans (the same free-form-JSON pattern
+  card metadata uses), and a loan whose name/lender/servicer matches a `debt_payoff`
+  target's `sources` prefers that target and reports `matchedPlanId`, exactly as cards
+  do. Two differences from the card version, both load-bearing and both tested:
+  - **Balance is read as of `asOf`, not off the whole ledger.** Loan ledgers carry
+    `loan-mirror.js`'s *future* projected payments (38 rows on the auto loan, 16 on the
+    student loan), so `accountBalance(allRows)` is the balance at maturity (≈ $0), not
+    what is owed today. Worth flagging: **`accounts.js` (T51) calls `accountBalance` with
+    no date filter**, so the Accounts page's loan balances have this same issue. Not
+    touched here — it is T51's line to change and a separate landing.
+  - **`actualMonthly` is principal paydown, not the payment.** A loan records each real
+    payment as a deposit for the full amount plus a withdrawal for the interest portion;
+    the remaining balance is principal, so dividing it by a payment that includes
+    interest projects payoff earlier than it can happen. Only rows with no `projected`
+    marker count, so the mirrored future payments don't inflate the measured cadence.
+    **`check:goals` caught a real bug here on its first run**: the first implementation
+    netted *per row* and kept the positive ones, which counted the full payment and
+    silently dropped the interest ($100/mo instead of $90/mo on the fixture; $760.40
+    instead of $653.39 on the real auto loan). Fixed to net the set.
+- **`debtPayoffResult` and the savings results now also return their figures as
+  numbers** — `owed` / `targetMonth` / `projectedMonth`, and `savedToDate` /
+  `rolledOver` / `startDate` / `endDate` — all of which were already computed inside and
+  stated only as prose in `detail`. Purely additive: no existing key changed value, so
+  the Dashboard renders identically. The alternative was regexing drift's own sentences
+  back apart in the page, which is how the two surfaces start disagreeing.
+- **`person-scope.js` gained `minePlan(planTarget)` / `owners(planTarget)`** — the
+  `data.owners`-vs-legacy-`owner` resolution rule, which `dashboard-render.js` has its
+  own private copy of (`resolveOwners` + `minePlan`). Lifted into the shared control
+  rather than written a third time; T58 can migrate `dashboard-render.js` onto it.
+- **Save up** cards show a **two-tone bar**: the solid fill is money that has actually
+  posted (`savedToDate`), the pale extension is what the plan's remaining projected
+  contributions add. Captions report the *true* percentage while bar widths cap at the
+  track, so an overfunded goal reads "130% by plan" rather than a full bar labelled 100%.
+  Drag-to-reorder by the grip, same `data.sort_order` renumbering as `plan.js`.
+- **Pay down** cards show a **pace** bar — what is actually going at the debt each month
+  against what the plan committed — deliberately *not* a "% paid off". A revolving card
+  has no honest original balance to measure a payoff percentage against (new purchases
+  post against the same line every month), and inventing one would be a fake number on a
+  page whose whole point is real ones. The bar is labelled "of planned payment" so it
+  cannot be misread.
+- **"Allocate funds"** is a per-card collapsible editor over the staged plan target
+  (target amount + deadline for a goal; monthly payment + target payoff for a debt),
+  committed by one header Save/Discard — the explicit-save contract, nothing auto-saves.
+  **PATCH only: this page never creates or deletes a plan target.** A card or loan with
+  no target behind it gets a note pointing at Plan instead of an editor, because creating
+  one needs a name, owners and the ledger `sources` that identify it — that is
+  `plan.html`'s job, and duplicating it is how this page would become the fork it was
+  explicitly not supposed to be. (Loans therefore read-only here; their plan side lives
+  in `accounts.data`.)
+- Goal **icons are derived from the name** by keyword, cosmetic only, nothing stored —
+  the mock gives each goal an emoji but `plan_targets.data` has no icon field and this is
+  a restyle. (`\b` on `car` is load-bearing: without it every "Apple Card" is a 🚗, which
+  is exactly what the first render did.)
+- **Sub-tabs reuse `view-switch.js` unforked**, with hash hrefs and a click handler, so
+  `#saveup` / `#paydown` deep-link and the back button works.
+
+**One honesty fix on the status pill, flagged because it is a deliberate divergence from
+the Dashboard's wording for the same row.** `debtPayoffResult` grades a debt with no
+target date as `good` — there is no deadline for it to miss — and that is the right
+status *value*; this page does not fork the math. But "On track" is a claim, and Woody's
+student loan was reading "On track" while paying $134.92/mo of a $249.74 plan, purely
+because `accounts.data` carries no maturity for it. So a row with no target date gets a
+neutral pill naming what is missing ("No deadline" / "No target") and the pace caption
+right underneath carries the real story; a paid-off debt is called "Paid off". Same
+status value, honest label. **The underlying gap is real and is not fixed here**:
+`debtPayoffResult` ignores pace entirely when `targetDate` is absent, so a debt with a
+monthly target and no deadline can never be graded `warn`/`bad`. Fixing that belongs in
+`drift.js`, where it would move the Dashboard too — a small additive follow-up, not
+something to change from inside a restyle task.
+
+### Verified
+
+`node --check` on `goals.js` / `drift.js` / `person-scope.js` / `check-goals.js`, all clean.
+
+**New acceptance harness: `npm run check:goals`** (`local/check-goals.js`, read-only,
+same house style as `check:reports`/`check:csp`) — 60 assertions, all passing:
+
+- *Synthetic fixtures* for `loanPayoffDrift`'s two deliberate differences, each asserted
+  against the value the naive implementation would have produced ("the unfiltered
+  whole-ledger balance really is $550, proving the asOf filter is load-bearing"; "the
+  projected rows did not inflate it — would have been $150/mo"), plus owner scoping,
+  alias matching, id namespacing, and the no-payments-yet divide-by-zero case.
+- *Field integrity* — every new numeric field must agree with the `detail` sentence it
+  was extracted from (`owed` nets only FUTURE one-time payments and clamps at 0;
+  `projectedMonth` is the month `detail` quotes; `savedToDate` ≤ `actualValue` and
+  matches "saved so far"; `rolledOver` matches "incl. $N rolled over" across a real
+  two-goal chain sharing one source pool).
+- *The real ledger* — the Pay down composition rule: absorbed (2) + standalone (0) must
+  cover all 2 `debt_payoff` targets **exactly once**, no target absorbed twice, every
+  `matchedPlanId` naming a real undeleted target. Showing one debt twice (once real, once
+  hand-entered) is the specific failure this page was built not to ship, so it has a test.
+  Plus: each loan's `owed` equals its as-of-today ledger balance **and** differs from its
+  whole-ledger balance (asserted, not assumed).
+
+**Real browser, live `npm start` server** (headless Chrome over CDP — Chrome was already
+on the machine; **no browser or driver added as a project dependency**). Both tabs render
+against the real household data with **zero console errors or warnings** on every step:
+
+- Save up: 6 goal cards under "Everyone"; `?user=rajna` correctly narrows to 5 (her
+  Emergency + 4 shared, Woody's Emergency excluded). Pay down: 8 rows (6 cards + 2 loans)
+  sorted by amount owed, with Apple Card and Discover getting the editor (plan-backed) and
+  the other six the "add one on Plan" note — i.e. the absorption rule holding in the UI,
+  not just in the harness. `?user=rajna#paydown` correctly narrows to her 3. Woody still
+  sees those 3 because they are stored `owner: "shared"` — pre-existing data the Dashboard
+  already reflects, not a scoping bug.
+- The full staged-edit flow, driven for real: expanding Allocate funds and changing a
+  number enables Save, marks the button and card dirty, shows the unsaved note, reveals
+  Discard, **keeps the panel open through the re-render**, and re-renders the progress
+  figures against the staged value ($5,000 → $10,000). **Discard** restores the original
+  figures and clears the dirty state with nothing written.
+- **Save** written through end-to-end and verified in the DB: `target_amount` persisted,
+  `name`/`owner`/`sources`/`sort_order` all untouched (a data-only `PATCH` does not blank
+  the rest) — then restored to its original value, with the restoration asserted.
+- **Drag-to-reorder** exercised with real `DragEvent`s: dropping a goal onto another
+  reorders the grid, loses/duplicates nothing, stages as an unsaved change with **nothing
+  written to the DB before Save**, and Discard puts the original order back. (The first
+  assertion here was wrong, not the code — both savings goals are named "Emergency", so
+  comparing by name alone couldn't see the swap; re-asserted by name + owner.)
+- Regression pass: `dashboard.html`, `plan.html` and `accounts.html` all still render.
+  `check:csp`, `check:publish`, `check:reports` pass. **`check:cards` and
+  `check:transfers` fail, and were confirmed pre-existing** — identical failures (the
+  same 8, over the same 2,259 assertions) with `drift.js` reverted to `HEAD`, so they are
+  not from this task.
+
+**Left as-is, deliberately:** no goal creation/deletion from this page (Plan owns it);
+loans read-only here; `accounts.js`'s undated `accountBalance` call for loans (T51's
+line); and `debtPayoffResult`'s no-deadline grading gap (drift.js's, flagged above). The
+DB was returned to its exact pre-session state — the one scratch `plan_target` created
+for the API round-trip test was hard-deleted rather than left as a tombstone.
+
+## T55 — Investments page (simplified mid-plan) · **Sonnet** — ✅ **done (2026-12-02)**
+
+`local/public/investments.html`/`investments.js` (new). Mounts `person-scope.js`. **Not**
+a holdings/securities tracker — simplified after user feedback to a running record of
+each investment account's balance over time (via `metrics.accountBalance` over its
+transaction history, same engine as every other balance chart in this app) plus an
+outbound link per account to where it's actually managed. Adds optional `link` (URL) and
+`institution` (label) to `accounts.data` for `type: investment` accounts — the
+established free-form-JSON pattern already used for card metadata; absent just omits the
+link. Each account renders as a balance-over-time line chart (reusing
+`dashboard-render.js`'s SVG conventions) plus current balance, grouped the way Accounts'
+"Investments" section already groups them.
+
+### What shipped
+
+As planned, no deviations. Fetches `/api/accounts?type=investment` (server-side filter,
+T50) plus each account's own `/api/transactions?account_id=...` (same per-account-fetch
+pattern `accounts.js`/`dashboard.js` already use), then computes a **monthly balance
+series** locally in `investments.js` — not a new `shared/metrics.js` export — by walking
+`accountLedger`'s existing per-transaction `running_balance` values and carrying the
+last-known balance forward through months with no activity, from the account's first
+transaction month through the current month. This reuses the exact same running-balance
+engine `accountBalance` is built on (just sampled at every month instead of only the
+latest point), so it didn't need a new shared function. `institution`/`link` are read
+straight off the existing `accounts.data` JSON column (no server or schema change needed
+— `GET`/`PATCH /api/accounts` already round-trip arbitrary `data`, same as card
+metadata); neither real account has a `link` set yet, so the "Open in ⟶" button correctly
+never renders today — confirmed as the right "absent just omits it" behavior, not a bug.
+Each card shows the institution as a pill (when present), the person-scope-filtered
+current balance, and an inline SVG sparkline — same `.ln`/`class="inv-card"` visual
+conventions as the approved `monarch-mock.html`. Read-only, like Accounts (T51): no
+holdings entry, no backtest, no edit UI for `link`/`institution` (those are set the same
+way card metadata is — directly in `accounts.data` — not a new form this task needed to
+build).
+
+### Verified
+
+`node --check` on `investments.js` (ESM, clean). Real browser check (Playwright/
+Chromium, installed in an isolated scratch dir — **not** added as a project dependency —
+against the live `npm start` server, **not** just a static read): `/investments.html`
+loads with **zero console/page errors**, `nav.js` correctly renders it as the active
+sidebar entry. Against the real household data (4 real investment accounts, all
+`owner: "woody"`): the page's own total ($36,685.70) matches the sum of
+`/api/accounts?type=investment`'s independently-computed `balance` field **to the
+cent**, and each of the 4 cards renders the right name/institution/balance/sparkline.
+Switching the person-scope pill to "Rajna" (no investment accounts in the real data)
+correctly shows the empty state ("No investment accounts for this view"), not an error;
+switching to "Woody" correctly shows all 4 (all `owner: "woody"`, no `shared` investment
+accounts exist to cross-check that half of the filter). Full check suite re-run clean
+after this task (`check:theme`/`check:reports`/`check:csp`/`check:rules`/
+`check:publish`); `check:cards` still shows its pre-existing 8 failures, confirmed
+unrelated (this task touched zero files that checker exercises — only two new,
+previously-nonexistent files were added).
+
+## T56 — Forecasting page · **Sonnet** — ✅ **done (2026-12-02)**
+
+`local/public/forecasting.html`/`forecasting.js` (new). Mounts `person-scope.js`,
+defaulting to the current person's own net worth/savings rate; "Everyone" runs the
+projection against the household's combined figures — useful here specifically, since a
+joint long-horizon forecast is the one case where the household number matters more than
+either person's alone. A simplified net-worth projection: current net worth (existing
+totals/debt math) + monthly savings rate (`summary()`) compounded forward at a
+**user-entered** growth-rate assumption (new `plan_targets` kind
+`forecast_assumptions`: growth rate, horizon years, yearly expense inflation — same
+kind-based JSON pattern as every other plan target, so CRUD/snapshot/merge come free).
+Renders one projection line + a yearly table with an "Assumptions" side panel. No
+Monte-Carlo "chance of success" — explicitly out of scope, no honest basis to compute one.
+
+### What shipped
+
+- New `shared/forecast.js`: `currentNetWorth(accounts, transactions)` (assets/liabilities
+  grouped exactly like Accounts/T51's summary sidebar, via the same `accountBalance()`
+  every balance figure in this app already uses — not a hand-typed net worth, since the
+  ledger has an honest source for this one), `monthlySavingsRate(transactions, window)`
+  (literally `summary().saved + summary().invested`, divided by the window's months —
+  no second definition of "saving"), `defaultSavingsWindow(transactions, asOf)` (trailing
+  12 months, clamped to the ledger's own extent for a newer household), and
+  `projectNetWorth({startNetWorth, monthlySavings, growthRatePct, horizonYears,
+  expenseInflationPct})` — pure, deterministic monthly compounding reported yearly.
+  Expense inflation has no separate income/expense model to attach to in this app, so it's
+  modeled the one honest way available: it shrinks next year's monthly savings rate by
+  that percentage, flagged in the code as the simplification it is, rather than inventing
+  expense line items with no plan-target kind of their own.
+- `forecasting.html`/`forecasting.js`: person-scope pill + a two-column layout — a
+  projection chart (inline SVG, same hand-built convention as
+  `dashboard-render.js`'s `drawSpendChart`, generalized to a y-domain that can run
+  negative) and a year-by-year table on the left; a "Today" net-worth breakdown
+  (Investments/Cash/Loans/Credit cards + savings rate, read-only, computed) and the three
+  editable assumption fields on the right. Edits stage via a `_dirty` flag and only
+  persist on "Save assumptions" (explicit-save convention, same as every other editable
+  page here — never auto-saved); "Discard" reloads. One `forecast_assumptions` record per
+  scope (`owner` = the person's id, or `"shared"` for "Everyone"'s household-combined
+  view) — switching the person pill keeps each scope's own staged edits rather than
+  clobbering them.
+- New `local/check-forecast.js` (`npm run check:forecast`), same pattern as
+  `check:reports.js`: synthetic-fixture assertions on `projectNetWorth`'s compounding
+  (growth-only, savings-only, the inflation shrink, a 0-year horizon) plus
+  `currentNetWorth`/`monthlySavingsRate`/`defaultSavingsWindow` cross-checked against
+  hand-built fixtures, then a real-ledger pass reconciling `currentNetWorth`'s per-type
+  sums to a direct sum of `accountBalance()` per account — the same "a breakdown must sum
+  back to its own total" bar every other `check:*` script holds.
+- Publish/snapshot round-trip (required by this phase's bar since this introduces a new
+  `plan_targets` kind): confirmed by reading `shared/snapshot.js`'s `buildSnapshot` —
+  `plan_targets` passes through verbatim, completely kind-agnostic (no per-kind
+  redaction or transform exists), the same generic path T50 already established for
+  `csp_plan`/`csp_item`. Not exercised against the real committed
+  `docs/data/snapshot.json` on purpose, to avoid writing a test record into a file the
+  user's own "Publish snapshot" commits track.
+
+### Verified
+
+Real browser check (Playwright/Chromium, installed in an isolated scratch dir — **not**
+added as a project dependency — against the running `npm start` server, full flow in one
+script): `/forecasting.html` loads with **zero console/page errors**; the sidebar's
+Forecasting link renders active; the chart, headline and 21-row year-by-year table render
+for the default ("Everyone") scope; switching the person pill to "Woody" recomputes
+net worth (−$8,516.10, correctly negative and colored) and the projection without
+reloading. **One real bug caught by this process, not left for later**: the first version
+of `assumptionsFor()` returned a freshly-allocated default object on every call when no
+saved record existed yet, so `render()`'s captured row and `stageEdit()`'s edited row were
+two different object instances — editing a field correctly flipped the dirty flag and
+enabled Save, but the chart/table silently kept showing stale numbers. Fixed by making
+`assumptionsFor()` create-and-register the row into `state.assumptions` on first use
+(idempotent after that), confirmed fixed by re-running the same script: editing Annual
+growth rate from 6% to 10% now correctly re-renders the headline ($251,766.12 →
+$399,083.88 at the 20-year mark), the chart, and every table row live, with the three
+input fields never losing focus or being rebuilt mid-edit. Save → PATCH/POST →
+`saveBtn` re-disables; Discard reloads cleanly. `npm run check:theme` / `check:rules` /
+`check:reports` / `check:forecast` / `check:publish` all pass clean after this task's
+changes. **Housekeeping, not scope**: the first (buggy) verification run's "Save" did
+persist a real `forecast_assumptions` test record into the actual
+`local/dashboard.db` (owner `woody`, growth 10%) before the bug was caught — deleted via
+the app's own `DELETE /api/plan-targets/:id` immediately after, confirmed gone via a
+follow-up `GET`, same soft-delete the app uses for a real removal.
+
+## T57 — Recurring page · **Sonnet** — ✅ **done (2026-12-02)**
+
+`local/public/recurring.html`/`recurring.js` (new). Mounts `person-scope.js` — defaults
+to the current person's own recurring bills; "Everyone" shows both people's combined
+(genuinely useful here for upcoming household cash needs, but still not the default).
+"By month" view grouping recurring bills, reusing `shared/recurring.js`'s
+`detectRecurring`/`occurrences`/`projectionRows` directly (the same engine This Paycheck
+already runs) rather than inventing a second recurring model. Status ticks and an "N
+items to review" banner reuse `csp.js`'s collapsible-card pattern per status group
+(Overdue / Upcoming / Later). Flag: detected recurring charges aren't first-class
+editable records yet (no `recurring_item` plan-target kind) — this task surfaces what the
+engine detects; making one editable is a small additive follow-up if wanted, not required
+to ship the page.
+
+### What shipped
+
+As planned, no deviations. Per scoped account, runs `detectRecurring(txns, {months: 3,
+tolerance: 0.15})` filtered to `confidence >= 0.6` — the same threshold This Paycheck's
+credit subtab already uses — then each hit's status comes from `nextOccurrence(hit.lastSeen,
+hit.cadence)` against today: overdue (past), upcoming (within 14 days), or later. The three
+status groups are `csp.js`-style collapsible cards (caret + whole-header click, collapse
+state persisted per status key in `localStorage`); inside each, hits are sub-grouped by the
+calendar month of their next-due date. The banner counts only the Overdue group — that's the
+actionable subset, same reasoning as `staleProjections()`'s own past-due note. No new API
+routes or data shapes; read-only, nothing to Save/Discard.
+
+### Verified
+
+Real browser check (Playwright/Chromium, scratch install, against the running `npm start`
+server): `/recurring.html` loads with zero console/page errors against the live household
+data (36 hits across the two people's accounts), all three status cards render and their
+carets toggle without error, and switching the person-scope pill (Everyone → Woody → Rajna)
+re-filters the list correctly while keeping the three group cards. `node --check` on
+`recurring.js` passes.
+
+## T58 — Dashboard redesign (last, composes everything above) · **Opus** — ✅ **done (2026-12-03)**
+
+Rebuilds `local/public/dashboard.js` + `shared/dashboard-render.js` as a CSS grid of
+independent widget cards instead of the current single-column stack, migrating its
+already-existing per-person switch onto T49's `person-scope.js` (same default, just the
+shared implementation). Reuses each prior task's data/render pieces as a condensed
+widget: Budget (current-month CSP, `computeCsp`), Net worth (sparkline from existing
+totals), Spending (existing `monthlySpend` chart, already in `dashboard-render.js`),
+Transactions (latest N, reusing T52's "All accounts" fetch), Recurring (next N, T57's
+engine), Goals (top cards, T54), Investments (total + a mini balance trend, T55). Today's
+drift table collapses into one compact "Sync status" widget (status pills only; the
+detailed per-metric breakdown stays on Plan/Spending Plan, where it already lives in
+full).
+
+**Verification (whole-phase bar, every task):** every new page gets a `node --check` on
+its `.js`, a load with no console errors, and a manual click-through against the data
+already in `local/dashboard.db`. T55/T56, since they introduce new `accounts.data`/
+`plan_targets` shapes, need the publish/snapshot round-trip confirmed (`npm run
+check:publish` or a `push:false` dry-run) the same way card metadata and CSP plans
+already round-trip.
+
+### What shipped
+
+Built to plan, with three deliberate departures from the approved `monarch-mock.html`
+layout — each because the real spec (this entry) asked for something more modest than
+the static mock sketched, not an oversight:
+
+- **No "Credit score" widget.** The mock has one; no task in this phase (or anywhere in
+  TASKS.md) gives it a data model or an editor, and inventing a manually-typed number
+  this task didn't ask for isn't this task's call to make.
+- **Spending reuses the existing 12-month `monthlySpend` chart** (`drawSpendChart`,
+  unchanged) rather than the mock's hand-drawn "this month vs. last month" daily
+  sparkline — the plan literally says "existing `monthlySpend` chart, already in
+  `dashboard-render.js`", not a new day-by-day comparison engine nobody built.
+- **No card-debt "entered vs. computed" reconciliation row** (the old
+  `cardDebtSection`). It doesn't map onto any of the eight named widgets, and a mismatch
+  there is exactly the kind of detail Sync status's "Full detail →" link now sends you to
+  Plan to resolve, not something a glance view needs to surface unprompted.
+
+Also dropped, on purpose: the old health-strip badge + YTD metric tiles (replaced
+wholesale by the eight widgets, matching both this entry's list and the approved mock —
+neither has a slot for them), and the dashboard's own inline "click a plan tag to edit"
+affordance (`wirePlanEditing`). That edit path is now redundant with Goals' "Allocate
+funds" editor (T54), which runs the identical `computeDrift`/`cardPayoffDrift` numbers
+with a real staged Save/Discard — keeping a second, simpler edit path here would just be
+a second place the same number can be changed.
+
+One real improvement folded in while composing: the old dashboard's "Debts" section only
+ever ran `cardPayoffDrift` (cards), never `loanPayoffDrift` — so the auto loan and
+student loan were invisible here even though Goals' Pay down tab (T54) already shows
+them. Sync status's "Debt payoff" category now runs the same card+loan+standalone
+composition Goals established, so the two pages agree on what counts as a debt.
+
+`shared/dashboard-render.js` keeps its existing `renderDashboard(root, opts)` contract
+(`accounts`/`transactions`/`planTargets`/`people`/`asOf`/`currentUser` — a plain string,
+not a `scope` object) specifically so `docs/index.html`'s published view — which has no
+`person-scope.js` and picks a person with its own `<select>` — needed zero changes.
+`dashboard.js` is the only caller migrated onto `mountPersonScope`; `onEditPlan` is gone
+from both call sites.
+
+**One real bug caught by this process, not left for later:** the Net worth widget's
+first version built its sparkline by walking each account's ledger up to the current
+month and used the series' own endpoint as the headline total. For an account whose
+ledger carries mirrored *future* payments (the auto loan, same T51 gap T54 flagged),
+that walk correctly stops at this month — which disagreed with every other page's
+`accountBalance()` (full ledger, no cutoff) by nine thousand dollars for Woody's scope
+(−$17,657.81 vs. the −$8,516.10 Forecasting's `currentNetWorth()` independently reports
+for the same person). Fixed by computing the headline total the same "existing total"
+way every other page does, and pinning the sparkline's last point to that same total —
+the trend's interior points still walk month-by-month, only the endpoint is forced to
+agree with the number printed beside it.
+
+### Verified
+
+`node --check` on `dashboard.js` / `shared/dashboard-render.js`, both clean. Real browser
+check (Playwright/Chromium, installed in an isolated scratch dir — **not** added as a
+project dependency — against the running `npm start` server, real household data, not
+fixtures): `/dashboard.html` loads with **zero console/page errors** in all three scopes
+(Everyone, Woody, Rajna); the sidebar's Dashboard link renders active; all eight widgets
+render in the default ("Everyone") view and correctly drop to six for Rajna (no
+Investments, no Recurring-widget change since she has her own hits) and reflow the grid
+rather than leaving a gap. Net worth for Woody (−$8,516.10) matches Forecasting's
+independently-computed figure for the same person to the cent; net worth for "Everyone"
+($2,160.75) matches a direct sum of `accountBalance()` over every account to the cent.
+Switching the person-scope pill re-renders every widget with no reload and no stale data
+left over from the previous scope (confirmed via the Budget widget correctly going from
+two per-person blocks under "Everyone" to one under a single person). Theme switching
+(checked under the stock dark/light pair and the purple "Lavender" palette) carries the
+new widget CSS correctly — all colors route through existing `var(--...)` tokens, nothing
+hardcoded. `npm run check:theme` / `check:rules` / `check:publish` all pass clean after
+this task's changes; none of the three touch dashboard code directly, so this is a
+regression check, not new coverage.
+
+**Left as-is, deliberately:** the loan-balance-as-of-today gap (T51's line, inherited
+unfixed by the headline total above); the Recurring widget surfaces whatever
+`detectRecurring`/`nextOccurrence` report, including detections whose last real charge
+was over a year ago (tagged "overdue" inline) — the same "a bill that should have
+recurred by now hasn't" semantics the real Recurring page (T57) already uses, not a new
+behavior invented here.

@@ -14,6 +14,7 @@
     "seed:csp": "node local/seed-csp.js",
     "seed:cards": "node local/seed-cards.js",
     "seed:card-rules": "node local/seed-card-rules.js",
+    "seed:bank-rules": "node local/seed-bank-rules.js",
     "load:cards": "node local/load-card-statements.js",
     "categorize:cards": "node local/categorize-cards.js",
     "backfill:transfers": "node local/backfill-transfers.js",
@@ -23,7 +24,11 @@
     "check:transfers": "node local/backfill-transfers.js --audit",
     "check:import": "node local/check-import.js",
     "check:bulk": "node local/check-bulk.js",
-    "check:rules": "node local/check-rules.js"
+    "check:rules": "node local/check-rules.js",
+    "check:publish": "node local/check-publish.js",
+    "check:reports": "node local/check-reports.js",
+    "check:goals": "node local/check-goals.js",
+    "check:forecast": "node local/check-forecast.js"
   },
   "dependencies": {
     "express": "^4.21.2"

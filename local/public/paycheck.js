@@ -20,10 +20,10 @@
 // THIS table's same-day ordering, something cardSummary deliberately knows
 // nothing about), the staged-edit merge feeding the engine, and the wording.
 
-import { windowFor } from "/shared/paycycle.js";
+import { windowFor, snapAnchor } from "/shared/paycycle.js";
 import { mountPlanNav } from "./nav-plan.js";
 import { mountViewSwitch } from "./view-switch.js";
-import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError } from "/shared/statement-import.js";
+import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError, guessAccount } from "/shared/statement-import.js";
 // T30: the recurring engine and the merchant rules. Both are pure modules in
 // shared/, so the published read-only copy and local/check-rules.js run the
 // same code this page does.
@@ -39,6 +39,14 @@ import {
   // with the what-if sliders' numbers, which never leave this tab.
   payoffScenarios, payoffSchedule,
 } from "/shared/cards.js";
+// T34's paired-transfer prompts (same module the Ledger uses, see its header):
+// mirror a brand-new payment onto its other end, propagate a shared-field
+// edit, or take both ends on delete — asked from whichever side (Debit's
+// checking ledger or Credit's card ledger) the change is made on.
+import {
+  loadTransferIndex,
+  askMirrorForNew, askMirrorForNewFromCard, askPropagateField, askDeletePairGroup, applyStagedSlice,
+} from "./pairing.js";
 
 mountPlanNav(document.querySelector(".nav"), { view: null });
 
@@ -70,9 +78,19 @@ const state = {
   edits: new Map(),       // id -> { field: value } — Debit's staged edits
   dels: new Set(),        // Debit ids staged for deletion
   news: [],               // Debit's staged new rows
+  // T34 — Debit's own staged pairing decisions, same shape as the Ledger's.
+  propagate: new Set(),   // edited ids whose paired edit should update both ends
+  unlink: new Set(),      // edited ids whose paired edit should break the link instead
+  delPairs: new Set(),    // deleted ids whose whole transfer should go too
+
+  // T34 — the server's group index (see GET /api/transfers); household-wide,
+  // so one fetch serves both subtabs. `readOnly` degrades to no offers if the
+  // endpoint isn't there (matches the Ledger's own published-site fallback).
+  transfers: { groups: {}, unpaired: new Set(), cards: [], summary: null, readOnly: true },
 
   view: "debit",          // "debit" | "credit" — the active subtab
   cards: [],              // visible credit-card accounts, owner-scoped (decision #24)
+  accounts: [],           // every visible account, owner-scoped — the uploader's universe
   accountsById: new Map(),
   // Every row on every visible card, as last loaded. The headline "Owed — all N
   // cards" is `totalDebt()` over this set, so one fetch of the ledger replaces
@@ -86,6 +104,10 @@ const state = {
     edits: new Map(),
     dels: new Set(),
     news: [],
+    // T34 — Credit's own staged pairing decisions (see `state.propagate` above).
+    propagate: new Set(),
+    unlink: new Set(),
+    delPairs: new Set(),
   },
 
   // T30(b): the merchant rules, as `plan_targets` rows of kind `card_rule`.
@@ -124,17 +146,26 @@ function renderUserChip() {
   $("#userName").textContent = p.name;
   chip.hidden = false;
 }
+function closeWho() {
+  $("#who").hidden = true;
+}
 function showWho() {
   const box = $("#whoOptions"); box.innerHTML = "";
   for (const p of state.people) {
     const b = document.createElement("button"); b.className = "who-card";
     b.innerHTML = (p.avatar ? `<img class="who-photo" src="${p.avatar}" alt="${p.name}">` : `<span class="who-photo initials">${initials(p.name)}</span>`) + `<span class="name">${p.name}</span>`;
-    b.onclick = () => { if (hasAnyPending() && !confirm("Discard unsaved changes?")) return; localStorage.setItem("currentUser", p.id); location.href = "./paycheck.html"; };
+    b.onclick = () => {
+      // Already-active profile: just close, no need to reload the page.
+      if (p.id === state.currentUser) { closeWho(); return; }
+      if (hasAnyPending() && !confirm("Discard unsaved changes?")) return;
+      localStorage.setItem("currentUser", p.id); location.href = "./paycheck.html";
+    };
     box.appendChild(b);
   }
   $("#who").hidden = false;
 }
 $("#userChip").addEventListener("click", showWho);
+$("#who").addEventListener("click", (e) => { if (e.target.id === "who") closeWho(); });
 
 // --- load ------------------------------------------------------------------
 
@@ -148,10 +179,14 @@ async function init() {
 
     const { accounts } = await api("/api/accounts");
     state.accountsById = new Map(accounts.map((a) => [a.id, a]));
+    // Owner-scoped per decision #24 — the Ledger's existing filter, lifted.
+    // Also what the statement uploader's account-guess and its override
+    // dropdown choose from: every account this person should be able to
+    // import onto, not just their cards.
+    state.accounts = accounts.filter((a) => a.owner === state.currentUser || a.owner === "shared");
     state.account = accounts.find((a) => a.owner === state.currentUser && a.type === "checking")
                  || accounts.find((a) => a.owner === state.currentUser) || null;
-    // Owner-scoped per decision #24 — the Ledger's existing filter, lifted.
-    state.cards = accounts.filter((a) => (a.owner === state.currentUser || a.owner === "shared") && a.type === "credit_card");
+    state.cards = state.accounts.filter((a) => a.type === "credit_card");
     await loadRules();
     if (!state.account) { $("main").innerHTML = `<div class="empty">No checking account for this person yet.</div>`; return; }
 
@@ -168,6 +203,8 @@ async function init() {
 
     await loadWindow();
     await loadCardLedger();
+    state.transfers = await loadTransferIndex();
+    $("#uploadBtn").disabled = false;
     showWindow();
   } catch (e) { $("main").innerHTML = `<div class="empty">Failed to load: ${e.message}</div>`; }
 }
@@ -228,16 +265,24 @@ $all(".winrange").forEach((b) => b.addEventListener("click", (e) => {
 }));
 $all(".windate").forEach((el) => el.addEventListener("change", (e) => { if (e.target.value) { state.refDate = e.target.value; showWindow(); } }));
 
-// Anchor = most recent paycheck deposit on/before today; else the latest/only; else today.
+// Anchor = most recent paycheck deposit on/before today (snapped onto the
+// cadence grid per snapAnchor, so one early/late deposit doesn't misalign
+// every window); else the latest/only; else today.
 function anchorPaycheck(txns, today) {
   const pays = txns.filter((t) => /paycheck/i.test(t.description || "") && Number(t.deposit) > 0).map((t) => t.txn_date).sort();
   if (!pays.length) return today;
   const past = pays.filter((d) => d <= today);
-  return past.length ? past[past.length - 1] : pays[pays.length - 1];
+  return snapAnchor(state.cadence, past.length ? past : pays);
 }
 
-function clearPending() { state.edits.clear(); state.dels.clear(); state.news = []; addDraft = freshDraft(); }
-function clearCardPending() { state.card.edits.clear(); state.card.dels.clear(); state.card.news = []; cardAddDraft = freshCardDraft(); }
+function clearPending() {
+  state.edits.clear(); state.dels.clear(); state.news = []; addDraft = freshDraft();
+  state.propagate.clear(); state.unlink.clear(); state.delPairs.clear();
+}
+function clearCardPending() {
+  state.card.edits.clear(); state.card.dels.clear(); state.card.news = []; cardAddDraft = freshCardDraft();
+  state.card.propagate.clear(); state.card.unlink.clear(); state.card.delPairs.clear();
+}
 const inWin = (d) => d >= state.window.start && d < state.window.nextStart;
 
 // A slice is either Debit's top-level { edits, dels, news } or the Credit
@@ -1129,7 +1174,10 @@ function cell(type, value, field, cls = "", list = null, ph = "", disabled = fal
 function stageEdit(row, field, value, target = "debit") {
   const s = sliceFor(target);
   if (row._new) { const n = s.news.find((x) => x._tempId === row._id); if (n) n[field] = value; }
-  else { const e = s.edits.get(row._id) || {}; e[field] = value; s.edits.set(row._id, e); }
+  else {
+    const e = s.edits.get(row._id) || {}; e[field] = value; s.edits.set(row._id, e);
+    askPropagateForSlice(row, field, target); // T34: fire-and-forget, same as the Ledger's stageEditRaw
+  }
   // Fixing a card row's category by hand is the moment to learn a rule from it
   // (T30b). Offered, never assumed — and skipped entirely when a rule already
   // says the same thing. `_learning` guards the re-entrant case: applying the
@@ -1138,12 +1186,51 @@ function stageEdit(row, field, value, target = "debit") {
   target === "credit" ? renderCredit() : renderDebit();
 }
 let applyingRules = false;
-function toggleDelete(row, target = "debit") {
+async function toggleDelete(row, target = "debit") {
   const s = sliceFor(target);
-  if (row._new) s.news = s.news.filter((x) => x._tempId !== row._id);
-  else if (s.dels.has(row._id)) s.dels.delete(row._id);
-  else { s.dels.add(row._id); s.edits.delete(row._id); }
+  if (row._new) { s.news = s.news.filter((x) => x._tempId !== row._id); target === "credit" ? renderCredit() : renderDebit(); return; }
+  if (s.dels.has(row._id)) {
+    s.dels.delete(row._id); s.delPairs.delete(row._id);
+    target === "credit" ? renderCredit() : renderDebit();
+    return;
+  }
+  const choice = await askDeletePairForSlice(row, target); // T34: "both" | "one" | "cancel"
+  if (choice === "cancel") return;
+  s.dels.add(row._id);
+  s.edits.delete(row._id); s.propagate.delete(row._id); s.unlink.delete(row._id);
+  if (choice === "both") s.delPairs.add(row._id);
   target === "credit" ? renderCredit() : renderDebit();
+}
+
+// --- T34: which account/rows are "the other side" for whichever subtab is
+// doing the asking. Debit's live rows are `state.txns`; Credit's are the
+// selected card's slice, `state.card.txns`.
+const viewAccountFor = (target) => (target === "credit" ? state.card.account : state.account);
+const liveRowsFor = (target) => (target === "credit" ? state.card.txns : state.txns);
+
+/** Offer to mirror a brand-new payment, from whichever side it was added on. */
+async function askMirrorForNewInto(target, draft) {
+  const account = viewAccountFor(target);
+  const opts = { account, accounts: state.accounts, readOnly: state.transfers.readOnly };
+  return account?.type === "credit_card" ? askMirrorForNewFromCard(draft, opts) : askMirrorForNew(draft, opts);
+}
+
+async function askPropagateForSlice(row, field, target) {
+  const s = sliceFor(target);
+  if (s.propagate.has(row._id) || s.unlink.has(row._id)) return; // asked already
+  const live = liveRowsFor(target).find((r) => r.id === row._id);
+  if (!live) return;
+  const merged = { ...live, ...(s.edits.get(row._id) || {}) };
+  const choice = await askPropagateField({ row: live, merged, field, index: state.transfers, readOnly: state.transfers.readOnly });
+  if (choice === "both") s.propagate.add(row._id);
+  else if (choice === "unlink") s.unlink.add(row._id);
+  else if (choice === "cancel") s.edits.delete(row._id); // Undo: drop the staged edit, re-read from the server copy.
+  target === "credit" ? renderCredit() : renderDebit();
+}
+
+async function askDeletePairForSlice(row, target) {
+  const live = liveRowsFor(target).find((r) => r.id === row._id);
+  return askDeletePairGroup({ row: live, index: state.transfers, readOnly: state.transfers.readOnly });
 }
 
 // Add row defaults to the window's payday (a date inside the window).
@@ -1173,18 +1260,30 @@ function renderAddRow() {
 }
 // `note` and `projected` ride along when the caller set them, which is T30's
 // projection path and nothing else — an ordinary add leaves both undefined, so
-// the row posts exactly as it did before.
-const pushNewTo = (target, t) => sliceFor(target).news.push({ _tempId: "new-" + (++tempId), created_at: new Date().toISOString(), txn_date: t.txn_date, description: t.description, source: t.source, deposit: t.deposit, withdrawal: t.withdrawal, note: t.note, projected: t.projected });
+// the row posts exactly as it did before. `mirror` (T34) is the answer to
+// "mirror this onto the other account?", attached only when the add flow asked.
+const pushNewTo = (target, t, mirror) => {
+  const rec = {
+    _tempId: "new-" + (++tempId), created_at: new Date().toISOString(),
+    txn_date: t.txn_date, description: t.description, source: t.source,
+    deposit: t.deposit, withdrawal: t.withdrawal, note: t.note, projected: t.projected,
+  };
+  if (mirror) rec._mirror = mirror;
+  sliceFor(target).news.push(rec);
+};
 
-function addRow() {
+async function addRow() {
   if (!addDraft.txn_date) return toast("Date is required");
   if (!addDraft.deposit && !addDraft.withdrawal) return toast("Enter a deposit or withdrawal");
   if (!inWin(addDraft.txn_date) && !confirm("That date is outside this pay window — add it anyway?")) return;
   const base = { ...addDraft };
-  pushNewTo("debit", base);  // the entry itself is always added to this period
+  const mirror = await askMirrorForNewInto("debit", base);
+  if (mirror === "cancel") return;
+  pushNewTo("debit", base, mirror);  // the entry itself is always added to this period
   addDraft = freshDraft();
   render();
   openRecurModal(base, "debit"); // then offer to repeat it going forward
+  if (mirror) toast(`Row + mirror on ${mirror.toAccountName} added (unsaved)`);
 }
 
 // --- Credit subtab -----------------------------------------------------------
@@ -1196,19 +1295,17 @@ function renderCredit() {
     $("#cardEmpty").hidden = false;
     $("#cardMain").hidden = true;
     $("#cardBanner").hidden = true;
-    $("#cardIdentity").hidden = true;
+    $("#cardLedgerLink").hidden = true;
     $("#cardCoverage").hidden = true;
     renderPayoff(null);
     renderCardShares(null);
     $("#owedLabel").textContent = "Owed";
     for (const id of ["#owedTotal", "#chargedTotal", "#paidTotal", "#debtChangeTotal"]) $(id).textContent = "—";
     for (const id of ["#owedSub", "#chargedSub", "#paidSub", "#debtChangeSub"]) $(id).textContent = "";
-    $("#uploadBtn").disabled = true;
     return;
   }
   $("#cardEmpty").hidden = true;
   $("#cardMain").hidden = false;
-  $("#uploadBtn").disabled = !state.card.account;
 
   // `computeCardView()` already computes the household total over the staged
   // view of every card; with no card selected there is no staged view, so ask
@@ -1220,7 +1317,7 @@ function renderCredit() {
 
   if (!v) {
     $("#cardBanner").hidden = true;
-    $("#cardIdentity").hidden = true;
+    $("#cardLedgerLink").hidden = true;
     $("#cardCoverage").hidden = true;
     renderPayoff(null);
     for (const id of ["#chargedTotal", "#paidTotal", "#debtChangeTotal"]) $(id).textContent = "—";
@@ -1230,7 +1327,7 @@ function renderCredit() {
 
   paintWindowStats(v);
   paintCardBanner(v);
-  paintCardIdentity(v);
+  paintCardLedgerLink(v);
   paintCardCoverage(v);
   renderCardMeta(v, household.cards.find((x) => x.accountId === v.accountId));
   renderCardChart(v);
@@ -1242,8 +1339,6 @@ function renderCredit() {
     tbody.appendChild(cardRowEl(r, v.balById.get(r._id)));
     const pair = pairNoteFor(r);
     if (pair) tbody.appendChild(pair);
-    const proj = projNoteFor(r);
-    if (proj) tbody.appendChild(proj);
   }
   renderCardAddRow();
   renderCardControls();
@@ -1307,9 +1402,7 @@ function paintWindowStats(v) {
   dcSub.title = `Owed going into ${v.window.from}, and owed coming out of ${v.window.to}.`;
 }
 
-// The verdict, in words. The arithmetic behind it is in `#cardIdentity` — this
-// is the one sentence that makes the subtab worth having, not a second copy of
-// the equation.
+// The verdict, in words — the one sentence that makes the subtab worth having.
 function paintCardBanner(v) {
   const banner = $("#cardBanner");
   banner.hidden = false;
@@ -1331,52 +1424,17 @@ function paintCardBanner(v) {
   }
 }
 
-// Both identities, on the page. The point of printing them is that they are
-// CHECKABLE: every term is shown, including the two that are normally zero, so
-// a reader can add the line up rather than trusting that someone did.
-function paintCardIdentity(v) {
-  const el = $("#cardIdentity");
-  el.hidden = false;
-  const ok = (good) => `<span class="tag ${good ? "ok" : "warn"}">${good ? "✓" : "⚠"}</span>`;
-
-  // Two terms in an ordinary window. A balance transfer (#47) or an issuer
-  // reversal adds its own rather than being folded into either side — the same
-  // move csp.js makes with `excluded`: a dollar the headline doesn't want is
-  // still shown somewhere instead of absorbed into one that doesn't fit it.
-  const terms = [`<b>${fmt(v.netPurchases)}</b> charged`, `− <b>${fmt(v.payments)}</b> paid`];
-  if (Math.abs(v.transfers) > 0.005) {
-    terms.push(`${v.transfers > 0 ? "+" : "−"} <b>${fmt(Math.abs(v.transfers))}</b> balance ${v.transfers > 0 ? "transferred onto" : "moved off"} this card`);
-  }
-  if (Math.abs(v.adjustments) > 0.005) {
-    terms.push(`${v.adjustments > 0 ? "+" : "−"} <b>${fmt(Math.abs(v.adjustments))}</b> issuer adjustment`);
-  }
-
-  const lines = [
-    `${terms.join(" ")} = <b>${signedFmt(v.debtChange)}</b> debt change ${ok(v.reconciles)}`,
-    `<b>${fmt(v.openingOwed)}</b> owed going in ${v.debtChange < 0 ? "−" : "+"} <b>${fmt(Math.abs(v.debtChange))}</b> = <b>${fmt(v.closingOwed)}</b> owed coming out ${ok(v.reconciles && v.balanceAgrees)}`,
-  ];
-  const split = projectedSplitHTML(v);
-  if (split) lines.push(split);
-  // Nothing in the window: no split to report and nothing to go look at.
+// The ledger link that used to sit under the checkable arithmetic — the
+// arithmetic itself is gone (it lived entirely in this subtab's own numbers;
+// the stat tiles above already say charged/paid/debt change), but the
+// shortcut to go see the actual rows is still worth keeping.
+function paintCardLedgerLink(v) {
+  const a = $("#cardLedgerLink");
+  a.hidden = !v.count;
   if (v.count) {
-    lines.push(`<a href="${cardLedgerHref("")}" title="Opens the Ledger on this card and this pay window">View all ${v.count} row${v.count === 1 ? "" : "s"} in the Ledger →</a>`);
+    a.href = cardLedgerHref("");
+    a.textContent = `View all ${v.count} row${v.count === 1 ? "" : "s"} in the Ledger →`;
   }
-
-  el.innerHTML = lines.map((t) => `<span class="line">${t}</span>`).join("");
-}
-
-// To-date vs. projected, with the same labeling the CSP uses and for the same
-// reason: the ledger runs to 2027-11, so a pay window reaching past today is
-// the common case, and part of every "charged" is the ledger's own forecast.
-function projectedSplitHTML(v) {
-  if (!v.windowProjected || !v.count) return "";
-  const d = v.toDate, p = v.projected;
-  if (!p.count) {
-    return `<span class="proj">this window runs past ${TODAY}</span>, but nothing in it is scheduled after today — every figure above is history`;
-  }
-  return `<span class="proj">this window runs past ${TODAY}</span> — to date <b>${fmt(d.netPurchases)}</b> charged, <b>${fmt(d.payments)}</b> paid`
-    + ` · projected <b>${fmt(p.netPurchases)}</b> charged, <b>${fmt(p.payments)}</b> paid`
-    + ` (${p.count} row${p.count === 1 ? "" : "s"} dated after today)`;
 }
 
 // T28's coverage report, on the page. A month the card has no rows for
@@ -1419,22 +1477,6 @@ function paintCardCoverage(v) {
       ? "\n\nBeyond the loaded statements a window holds only what the ledger predicted — the planned payments T34 mirrored"
         + " onto the card, and no charges at all. Debt falling in such a window is a projection, not a payment someone made."
       : "");
-}
-
-// A projected row has to be obvious as a GUESS. It is a real ledger row — it
-// counts in the owed figure, the donut and the CSP, which is the point of
-// writing it down — but it was predicted by T30's detector, not observed on a
-// statement, and the statement row it is waiting for will replace it in place.
-function projNoteFor(row) {
-  if (row._deleted || !row.projected) return null;
-  const p = parseProjection(row.projected);
-  const late = row.txn_date < TODAY;
-  const tr = document.createElement("tr"); tr.className = "pairnote";
-  const td = document.createElement("td"); td.colSpan = 7;
-  td.innerHTML = `⟳ projected <b>${p.cadence}</b> from <b>${p.stem}</b> — a real statement row replaces this one` +
-    (late ? ` <span class="tag warn">past due, no statement row yet</span>` : ` <span class="tag">projection</span>`);
-  tr.appendChild(td);
-  return tr;
 }
 
 // The issuer is the short, readable label — until two visible cards share one,
@@ -1582,7 +1624,22 @@ function cardRowEl(row, bal) {
 
   const owedTd = document.createElement("td");
   owedTd.className = "proj col-proj" + (!row._deleted && owed < 0 ? " neg" : "");
-  owedTd.textContent = row._deleted ? "—" : fmt(owed);
+  // A projected row used to get its own full sub-row of explanatory text
+  // ("projected monthly from X — a real statement row replaces this one").
+  // That's sync internals leaking into the ledger; a reader just needs to
+  // know THIS row is a guess, which a small tagged icon says in one glance.
+  if (row.projected && !row._deleted) {
+    const p = parseProjection(row.projected);
+    const late = row.txn_date < TODAY;
+    const tag = document.createElement("span");
+    tag.className = "tag" + (late ? " warn" : "");
+    tag.style.margin = "0 6px 0 0";
+    tag.textContent = "↻";
+    tag.title = `Projected ${p.cadence} from ${p.stem} — a real statement row will replace this one`
+      + (late ? " (past due, no statement row yet)" : "");
+    owedTd.appendChild(tag);
+  }
+  owedTd.appendChild(document.createTextNode(row._deleted ? "—" : fmt(owed)));
   tr.appendChild(owedTd);
 
   const act = document.createElement("td"); act.className = "row-actions";
@@ -1639,16 +1696,19 @@ function renderCardAddRow() {
   foot.appendChild(tr);
 }
 
-function addCardRow() {
+async function addCardRow() {
   if (!state.card.account) return;
   if (!cardAddDraft.txn_date) return toast("Date is required");
   if (!cardAddDraft.withdrawal && !cardAddDraft.deposit) return toast("Enter a charge or credit");
   if (!inWin(cardAddDraft.txn_date) && !confirm("That date is outside this pay window — add it anyway?")) return;
   const base = { ...cardAddDraft };
-  pushNewTo("credit", base);
+  const mirror = await askMirrorForNewInto("credit", base);
+  if (mirror === "cancel") return;
+  pushNewTo("credit", base, mirror);
   cardAddDraft = freshCardDraft();
   render();
   openRecurModal(base, "credit"); // the same once-or-repeating modal Debit uses, no extraction needed
+  if (mirror) toast(`Row + mirror on ${mirror.toAccountName} added (unsaved)`);
 }
 
 const cardPendingCount = () => state.card.edits.size + state.card.dels.size + state.card.news.length;
@@ -1657,7 +1717,21 @@ function renderCardControls() {
   const n = cardPendingCount();
   const save = $("#cardSaveBtn"); save.disabled = n === 0; save.textContent = n ? `Save to ledger (${n})` : "Save to ledger";
   $("#cardDiscardBtn").hidden = n === 0;
-  $("#cardDirtyNote").hidden = n === 0;
+  const note = $("#cardDirtyNote");
+  note.hidden = n === 0;
+  // T34: pair work can land on an account this tab isn't showing (a checking
+  // mirror while you're on the card), so this is the only place it's visible
+  // before Save — see the Ledger's own `#dirtyNote` for the same reasoning.
+  const mirrors = state.card.news.filter((x) => x._mirror);
+  const bits = [];
+  if (mirrors.length) {
+    const where = [...new Set(mirrors.map((m) => m._mirror.toAccountName))].join(", ");
+    bits.push(`${mirrors.length} mirrored row${mirrors.length === 1 ? "" : "s"} on ${where}`);
+  }
+  if (state.card.propagate.size) bits.push(`${state.card.propagate.size} paired edit${state.card.propagate.size === 1 ? "" : "s"} will update both ends`);
+  if (state.card.unlink.size) bits.push(`${state.card.unlink.size} pair${state.card.unlink.size === 1 ? "" : "s"} will be unlinked`);
+  if (state.card.delPairs.size) bits.push(`${state.card.delPairs.size} whole transfer${state.card.delPairs.size === 1 ? "" : "s"} will be deleted`);
+  note.textContent = bits.length ? `unsaved changes · ${bits.join(" · ")}` : "unsaved changes";
 }
 
 $("#cardSaveBtn").addEventListener("click", async () => {
@@ -1665,12 +1739,18 @@ $("#cardSaveBtn").addEventListener("click", async () => {
   const n = cardPendingCount();
   $("#cardSaveBtn").disabled = true;
   try {
-    for (const nr of state.card.news) {
-      await api("/api/transactions", { method: "POST", body: { account_id: state.card.account.id, owner: state.card.account.owner, txn_date: nr.txn_date, description: nr.description, source: nr.source, deposit: Number(nr.deposit) || 0, withdrawal: Number(nr.withdrawal) || 0, note: nr.note ?? "", projected: nr.projected ?? null } });
-    }
-    for (const [id, fields] of state.card.edits) await api(`/api/transactions/${id}`, { method: "PATCH", body: fields });
-    for (const id of state.card.dels) await api(`/api/transactions/${id}`, { method: "DELETE" });
+    await applyStagedSlice({
+      news: state.card.news, edits: state.card.edits, dels: state.card.dels,
+      propagate: state.card.propagate, unlink: state.card.unlink, delPairs: state.card.delPairs,
+      rows: state.card.txns, accountsById: state.accountsById, api,
+      buildParent: (nr) => ({
+        account_id: state.card.account.id, owner: state.card.account.owner, txn_date: nr.txn_date,
+        description: nr.description, source: nr.source, deposit: Number(nr.deposit) || 0,
+        withdrawal: Number(nr.withdrawal) || 0, note: nr.note ?? "", projected: nr.projected ?? null,
+      }),
+    });
     await loadCardLedger();
+    state.transfers = await loadTransferIndex();
     render();
     toast(`Saved ${n} change${n === 1 ? "" : "s"} to the ledger`);
   } catch (e) { toast("Error: " + e.message); renderCardControls(); }
@@ -1679,63 +1759,135 @@ $("#cardDiscardBtn").addEventListener("click", () => { if (!hasCardPending()) re
 
 // --- statement upload + review modal ----------------------------------------
 //
-// decision #27's no-leak guarantee: the file is read with FileReader and
-// parsed in shared/statement-import.js, in this tab, and only already-parsed
-// rows ever leave the browser (POSTed to /api/transactions/bulk). The File
-// object itself is never stored and the input is cleared the instant it's
-// read. Cancel discards everything in memory — nothing has touched the DB.
+// One button for every account — checking or card — on either subtab. The old
+// version lived inside the Credit subtab's cardbar and only ever imported onto
+// whichever card was selected there; this one is page-level (the header, next
+// to the person switcher) and figures out the ACCOUNT from the file itself.
+// `guessAccount` (shared/statement-import.js) reads the statement's header —
+// never the filename, see its own comment — to find the issuer, narrows to
+// this household's accounts of the matching type, and uses the filename only
+// to break a tie between two accounts of the SAME type (this household has
+// two Chase cards). A checking export carries no issuer metadata at all, so
+// that case — and any genuine tie the filename doesn't resolve — falls back to
+// the current person's own checking account, shown as a guess you can
+// override in the modal before anything is parsed for real.
+//
+// decision #27's no-leak guarantee is unchanged: the file is read with
+// FileReader and parsed in shared/statement-import.js, in this tab, and only
+// already-parsed rows ever leave the browser (POSTed to
+// /api/transactions/bulk). The File object itself is never stored; the raw
+// text otherwise only lives in `importState`, so switching the account
+// dropdown mid-review re-parses it without asking for the file again. Cancel
+// discards everything in memory — nothing has touched the DB.
 
-const CARD_IMPORT_CATEGORIES = ["Groceries", "Food", "Bill", "Transportation", "Misc", "Fun", "Housing", "Savings", "Investments", "Loan Payment", "Interest", "Transfer"];
 const signedNet = (r) => round2((Number(r.withdrawal) || 0) - (Number(r.deposit) || 0));
+const importCategories = () => [...document.querySelectorAll("#categories option")].map((o) => o.textContent);
 
 let importState = null;
 
-$("#uploadBtn").addEventListener("click", () => { if (state.card.account) $("#importFile").click(); });
+$("#uploadBtn").addEventListener("click", () => { if (state.accounts.length) $("#importFile").click(); });
 $("#importFile").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   e.target.value = ""; // the File object is never kept beyond this read
-  if (!file || !state.card.account) return;
+  if (!file) return;
   const text = await file.text();
-  startImport(text);
+  const guess = guessAccount(text, { accounts: state.accounts, filename: file.name });
+  const accountId = guess.accountId || state.account?.id || state.accounts[0]?.id;
+  if (!accountId) { toast("No account to import into"); return; }
+  // Frozen at file-read time — see renderImportModal's note logic for why.
+  importState = { text, fileName: file.name, guess, autoAccountId: accountId, accountId: null, learned: new Map() };
+  renderAccountSelect($("#impAccount"), accountId);
+  const ok = await loadImportForAccount(accountId);
+  if (ok) $("#impScrim").classList.add("open");
 });
 
-function startImport(text) {
-  const acct = state.card.account;
+$("#impAccount").addEventListener("change", async (e) => {
+  const prev = importState?.accountId;
+  const ok = await loadImportForAccount(e.target.value);
+  if (!ok) e.target.value = prev ?? ""; // bad pairing — fall back, don't leave the modal half-updated
+});
+
+// The same checking-first, grouped-by-type option list the Ledger's account
+// picker uses, built from this page's `state.accounts` (owner-scoped).
+function renderAccountSelect(sel, selectedId) {
+  sel.innerHTML = "";
+  const groups = new Map();
+  for (const a of state.accounts) {
+    const key = a.type || "checking";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(a);
+  }
+  const order = ["checking", "credit_card", "savings", "investment", "loan"];
+  const labels = { checking: "Checking", credit_card: "Credit Cards", savings: "Savings", investment: "Investments", loan: "Loans" };
+  const keys = [...groups.keys()].sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia === -1 ? order.length : ia) - (ib === -1 ? order.length : ib);
+  });
+  for (const key of keys) {
+    const og = document.createElement("optgroup");
+    og.label = labels[key] || (key.charAt(0).toUpperCase() + key.slice(1));
+    for (const a of groups.get(key)) {
+      const opt = document.createElement("option"); opt.value = a.id; opt.textContent = a.name;
+      og.appendChild(opt);
+    }
+    sel.appendChild(og);
+  }
+  sel.value = selectedId ?? "";
+}
+
+// (Re)parse the held file text against `accountId` and refresh the modal.
+// Returns false (and toasts) on a genuine mismatch — e.g. a card export
+// dropped onto a checking account — leaving `importState` on whatever account
+// last parsed successfully rather than closing the modal out from under a
+// mid-review account switch.
+async function loadImportForAccount(accountId) {
+  const acct = state.accountsById.get(accountId);
+  if (!acct) return false;
   let parsed;
   try {
-    parsed = readStatement(text, { accountId: acct.id });
+    parsed = readStatement(importState.text, { accountId });
   } catch (err) {
-    if (err instanceof StatementImportError) { toast(`Import failed: ${err.message}`); return; }
+    if (err instanceof StatementImportError) { toast(`Import failed: ${err.message}`); return false; }
     throw err;
   }
-  if (parsed.needsMapping) { toast("Unrecognized statement format — this issuer isn't supported yet"); return; }
+  if (parsed.needsMapping) { toast("Unrecognized statement format — this issuer isn't supported yet"); return false; }
 
-  // Detection is on the CSV's own header, not the selected card — nothing
-  // stops someone uploading Apple's export while Citi is the active card. A
+  // Detection is on the CSV's own header, not the chosen account — nothing
+  // stops someone picking Citi's card while the file is Apple's export. A
   // mismatch would silently attribute one card's charges to another's ledger.
+  // Empty for checking (no issuer metadata there), so this only ever fires
+  // for cards.
   const acctIssuer = acct.data?.issuer;
-  if (acctIssuer && parsed.issuer !== acctIssuer && !confirm(`This looks like a ${parsed.issuer} statement, but ${acct.name} is a ${acctIssuer} card. Import onto ${acct.name} anyway?`)) return;
+  if (acctIssuer && parsed.issuer !== acctIssuer
+      && !confirm(`This looks like a ${parsed.issuer} statement, but ${acct.name} is a ${acctIssuer} account. Import onto ${acct.name} anyway?`)) {
+    return false;
+  }
 
-  const diff = diffAgainstLedger(parsed.rows, state.card.txns);
+  // `state.allTxns` is the whole household ledger (loadCardLedger fetches it
+  // unfiltered), so any account's existing rows are just a filter away —
+  // no extra round trip for whichever account the file turns out to be.
+  const existing = state.allTxns.filter((t) => t.account_id === accountId);
 
-  // T30: the two passes that run between parsing and showing the modal.
-  //
-  // (1) SUPERSEDE. A projection carries no `external_id` and its date is a
-  //     guess, so neither of `diffAgainstLedger`'s matchers can see it — the
-  //     real charge would land as a brand-new row beside the projection that
-  //     predicted it, counting the month twice. Matching on merchant stem
-  //     inside half a cadence step turns each one into an `update_id` against
-  //     the projection's own row, which the bulk route then overwrites and
-  //     un-flags.
-  // (2) THE RULES. `applyRules` over the fresh rows is what makes the modal
-  //     open pre-categorized. A row no rule claims keeps the issuer's
-  //     first-pass category and, if that was the catch-all, shows as needing an
-  //     answer — never a guess.
-  const sup = supersedeProjections(diff.fresh, state.card.txns, { today: TODAY });
-  const ruled = applyRules(sup.fresh, compiledRules(), { accountId: acct.id });
-  const fresh = sup.fresh.map((r, i) => ({ ...r, description: ruled[i].description, _rule: ruled[i]._rule, _needsCategory: ruled[i]._needsCategory }));
+  // Supersede BEFORE diff, per shared/recurring.js's own contract: a
+  // projection carries no `external_id` and its date is a guess, so neither of
+  // `diffAgainstLedger`'s matchers can see it on their own — the real row has
+  // to be pulled out and matched by merchant stem first, or it lands as a
+  // brand-new row beside the projection that predicted it, counting double.
+  const sup = supersedeProjections(parsed.rows, existing, { today: TODAY });
+  const diff = diffAgainstLedger(sup.fresh, existing);
+
+  // The merchant rules are generic (merchant stem → category), not card-only —
+  // applying them here is what makes the modal open pre-categorized for cards
+  // AND lets a checking row at a merchant the rules already know (a grocery
+  // store, say) come in categorized too. A row no rule claims keeps the
+  // adapter's own first-pass category and, if that was the catch-all, shows as
+  // needing an answer — never a guess.
+  const ruled = applyRules(diff.fresh, compiledRules(), { accountId });
+  const fresh = diff.fresh.map((r, i) => ({ ...r, description: ruled[i].description, _rule: ruled[i]._rule, _needsCategory: ruled[i]._needsCategory }));
 
   importState = {
+    ...importState,
+    accountId,
     issuer: parsed.issuer,
     span: parsed.span,
     rowCount: parsed.rowCount,
@@ -1744,26 +1896,36 @@ function startImport(text) {
       ...x,
       // The real row's category goes through the rules too; the projection's
       // was only ever the merchant's historical category.
-      row: { ...x.row, description: applyRules([x.row], compiledRules(), { accountId: acct.id })[0].description },
+      row: { ...x.row, description: applyRules([x.row], compiledRules(), { accountId })[0].description },
     })),
     duplicates: diff.duplicates,
     conflicts: diff.conflicts.map((c) => ({ ...c, decision: "update" })),
     totals: diff.totals,
     included: new Set(fresh.map((_, i) => i)),
     categories: new Map(fresh.map((r, i) => [i, r.description])),
-    // What the user changed by hand, so confirm can offer to learn it.
-    learned: new Map(),
+    learned: new Map(), // re-parsed rows are fresh objects — stale stem→category pairs don't carry over
   };
+  $("#impAccount").value = accountId;
   renderImportModal();
-  $("#impScrim").classList.add("open");
+  return true;
 }
 
 function renderImportModal() {
   const s = importState;
-  const acct = state.card.account;
+  const acct = state.accountsById.get(s.accountId);
   $("#impTitle").textContent = `Import statement — ${acct.name}`;
   const spanText = s.span.length ? `${s.span[0]} → ${s.span[1]}` : "no rows";
   $("#impSummary").innerHTML = `Detected <b style="color:var(--text)">${s.issuer}</b> · ${spanText} · ${s.rowCount} rows parsed`;
+  // Only describes how the CURRENT selection was arrived at — once the user
+  // picks a different account than the auto-pick, there's no "guess" left to
+  // explain, they made the call.
+  $("#impAccountNote").textContent = s.accountId !== s.autoAccountId
+    ? ""
+    : s.guess?.accountId
+      ? "detected from the file"
+      : s.guess?.issuer
+        ? "couldn't tell which account from the file alone — defaulted below, pick the right one if it's wrong"
+        : "unrecognized issuer — pick the right account below";
 
   const pills = $("#impPills"); pills.innerHTML = "";
   const addPill = (cls, text) => { const sp = document.createElement("span"); sp.className = `pill ${cls}`; sp.textContent = text; pills.appendChild(sp); };
@@ -1805,11 +1967,18 @@ function renderImportModal() {
 
     const catTd = document.createElement("td");
     if (isPay) {
-      catTd.innerHTML = `— <span class="tag">${r.kind === "payment" ? "payment" : "transfer"}</span>`;
+      // A card's payment/transfer rows are one of two fixed labels; a
+      // checking statement's `balance_transfer` rows cover several distinct
+      // ones (Savings, Investments, Credit Card Payment, Loan Payment) — show
+      // what the adapter actually decided rather than collapsing them all to
+      // "transfer". Either way the category is structural, not a guess, so it
+      // stays a tag rather than a select.
+      catTd.innerHTML = `— <span class="tag">${r.description || (r.kind === "payment" ? "payment" : "transfer")}</span>`;
     } else {
       const current = s.categories.get(i) || r.description || "?";
       const sel = document.createElement("select");
-      const options = CARD_IMPORT_CATEGORIES.includes(current) ? CARD_IMPORT_CATEGORIES : [current, ...CARD_IMPORT_CATEGORIES];
+      const cats = importCategories();
+      const options = cats.includes(current) ? cats : [current, ...cats];
       for (const cat of options) {
         const opt = document.createElement("option"); opt.value = cat; opt.textContent = cat; opt.selected = cat === current;
         sel.appendChild(opt);
@@ -1878,8 +2047,11 @@ $("#impScrim").addEventListener("click", (e) => { if (e.target.id === "impScrim"
 
 $("#impConfirm").addEventListener("click", async () => {
   const s = importState;
-  const acct = state.card.account;
+  const acct = s && state.accountsById.get(s.accountId);
   if (!s || !acct) return closeImport();
+  // Confirming reloads BOTH subtabs' ledgers, which would otherwise silently
+  // drop whatever's staged behind either Save button (or an unsaved rule).
+  if (hasAnyPending() && !confirm("Importing reloads both subtabs' ledgers. Discard unsaved changes?")) return;
   const batch = `import-${acct.id}-${s.span[0] || "x"}-${s.span[1] || "x"}-${s.rowCount}`;
   const rows = [];
   for (const i of s.included) {
@@ -1909,9 +2081,20 @@ $("#impConfirm").addEventListener("click", async () => {
       return !hit || hit.description !== cat; // nothing to learn if a rule already says it
     });
     closeImport();
+    // Both subtabs share the ledger, and either could have just been written
+    // to — refresh both rather than branching on which one the import landed
+    // on, then jump to the subtab that shows it.
+    await loadWindow();
     await loadCardLedger();
-    render();
-    toast(`Imported ${res.inserted} new, updated ${res.updated}, skipped ${res.skipped}`);
+    if (acct.type === "credit_card") {
+      state.card.accountId = acct.id;
+      localStorage.setItem("cardsAccount", acct.id);
+      selectCardSlice();
+      if (state.view !== "credit") switchView("credit"); else render();
+    } else {
+      if (state.view !== "debit") switchView("debit"); else render();
+    }
+    toast(`Imported ${res.inserted} new, updated ${res.updated}, skipped ${res.skipped} — onto ${acct.name}`);
     // Learn, once, from whatever was corrected by hand during the review. Still
     // a confirmation, and still staged behind "Save rules".
     if (learned.length) {
@@ -1980,7 +2163,20 @@ function renderControls() {
   const n = pendingCount();
   const save = $("#saveBtn"); save.disabled = n === 0; save.textContent = n ? `Save to ledger (${n})` : "Save to ledger";
   $("#discardBtn").hidden = n === 0;
-  $("#dirtyNote").hidden = n === 0;
+  const note = $("#dirtyNote");
+  note.hidden = n === 0;
+  // T34: see the matching note in renderCardControls — pair work can land on
+  // the Credit subtab, which isn't in view while you're here.
+  const mirrors = state.news.filter((x) => x._mirror);
+  const bits = [];
+  if (mirrors.length) {
+    const where = [...new Set(mirrors.map((m) => m._mirror.toAccountName))].join(", ");
+    bits.push(`${mirrors.length} mirrored row${mirrors.length === 1 ? "" : "s"} on ${where}`);
+  }
+  if (state.propagate.size) bits.push(`${state.propagate.size} paired edit${state.propagate.size === 1 ? "" : "s"} will update both ends`);
+  if (state.unlink.size) bits.push(`${state.unlink.size} pair${state.unlink.size === 1 ? "" : "s"} will be unlinked`);
+  if (state.delPairs.size) bits.push(`${state.delPairs.size} whole transfer${state.delPairs.size === 1 ? "" : "s"} will be deleted`);
+  note.textContent = bits.length ? `unsaved changes · ${bits.join(" · ")}` : "unsaved changes";
 }
 
 $("#saveBtn").addEventListener("click", async () => {
@@ -1990,17 +2186,23 @@ $("#saveBtn").addEventListener("click", async () => {
   const n = pendingCount();
   $("#saveBtn").disabled = true;
   try {
-    for (const nr of state.news) {
-      await api("/api/transactions", { method: "POST", body: { account_id: state.account.id, owner: state.currentUser, txn_date: nr.txn_date, description: nr.description, source: nr.source, deposit: Number(nr.deposit) || 0, withdrawal: Number(nr.withdrawal) || 0 } });
-    }
-    for (const [id, fields] of state.edits) await api(`/api/transactions/${id}`, { method: "PATCH", body: fields });
-    for (const id of state.dels) await api(`/api/transactions/${id}`, { method: "DELETE" });
+    await applyStagedSlice({
+      news: state.news, edits: state.edits, dels: state.dels,
+      propagate: state.propagate, unlink: state.unlink, delPairs: state.delPairs,
+      rows: state.txns, accountsById: state.accountsById, api,
+      buildParent: (nr) => ({
+        account_id: state.account.id, owner: state.currentUser, txn_date: nr.txn_date,
+        description: nr.description, source: nr.source,
+        deposit: Number(nr.deposit) || 0, withdrawal: Number(nr.withdrawal) || 0,
+      }),
+    });
     await loadWindow();
     // The Credit subtab reads the same ledger, and a debit save can move the
     // checking side of a card payment — whose mirror is a card row (#56). So
     // refresh the card ledger too, but never over staged card edits: this
     // button has no mandate to discard the other subtab's work.
     if (!hasCardPending()) await loadCardLedger();
+    state.transfers = await loadTransferIndex();
     showWindow(); // anchor may have shifted (e.g. a new paycheck was added) — recompute the window, not just render
     toast(`Saved ${n} change${n === 1 ? "" : "s"} to the ledger`);
   } catch (e) { toast("Error: " + e.message); renderControls(); }
@@ -2060,13 +2262,16 @@ function renderRulesPanel(v) {
   // a property of the history, and a 14-day window is far too small a sample to
   // tell "matches nothing" from "matched nothing this fortnight".
   const cov = ruleCoverage(state.card.txns, compiled, { accountId: acctId });
-  $("#rulesSummary").textContent =
-    `${rules.length} rule${rules.length === 1 ? "" : "s"} · ${cov.matched} of ${cov.total} rows on this card matched` +
-    (cov.needsCategory ? ` · ${cov.needsCategory} unanswered (${fmt(cov.needsCategoryAmount)})` : " · nothing unanswered");
 
   const open = state.rules.open;
+  const btn = $("#rulesToggle");
+  btn.setAttribute("aria-expanded", String(open));
+  const badge = cov.needsCategory ? `${cov.needsCategory} unanswered` : `${cov.matched}/${cov.total} matched`;
+  btn.innerHTML = `Rules <span class="tbadge">${badge}</span> <span class="car">▸</span>`;
+  btn.title = `${rules.length} rule${rules.length === 1 ? "" : "s"} · ${cov.matched} of ${cov.total} rows on this card matched` +
+    (cov.needsCategory ? ` · ${cov.needsCategory} unanswered (${fmt(cov.needsCategoryAmount)})` : " · nothing unanswered");
+
   $("#rulesBody").hidden = !open;
-  $("#rulesToggle").textContent = open ? "hide" : "show";
   renderRuleControls();
   if (!open) return;
 
@@ -2255,6 +2460,7 @@ function renderRuleControls() {
 }
 
 $("#rulesToggle").addEventListener("click", () => { state.rules.open = !state.rules.open; renderCredit(); });
+$("#recurToggle").addEventListener("click", () => { state.recur.open = !state.recur.open; renderCredit(); });
 $("#rulesDiscardBtn").addEventListener("click", () => { if (!hasRulePending()) return; clearRulePending(); renderCredit(); toast("Rule changes discarded"); });
 $("#rulesSaveBtn").addEventListener("click", async () => {
   if (!hasRulePending()) return;
@@ -2342,21 +2548,23 @@ function clearOffer() { pendingOffer = null; const el = $("#ruleOffer"); if (el)
 // --- T30(c): detection, and projecting a subscription forward ---------------
 
 function renderRecurPanel() {
-  const panel = $("#recurPanel");
-  if (!state.card.account) { panel.hidden = true; return; }
+  const btn = $("#recurToggle");
+  if (!state.card.account) { btn.hidden = true; $("#recurBody").hidden = true; return; }
   const hits = detectRecurring(state.card.txns, { months: 3, tolerance: 0.15 })
     .filter((h) => h.confidence >= 0.6);
   state.recur.hits = hits;
   const stale = staleProjections(state.card.txns, TODAY);
-  panel.hidden = hits.length === 0 && stale.length === 0;
-  if (panel.hidden) return;
+  btn.hidden = hits.length === 0 && stale.length === 0;
+  if (btn.hidden) { $("#recurBody").hidden = true; return; }
 
-  $("#recurSummaryLine").textContent =
-    `${hits.length} merchant${hits.length === 1 ? "" : "s"} on this card bill like a subscription` +
-    (stale.length ? ` · ${stale.length} projection${stale.length === 1 ? "" : "s"} past due` : "");
   const open = state.recur.open;
+  btn.setAttribute("aria-expanded", String(open));
+  const badge = `${hits.length}${stale.length ? ` · ${stale.length} past due` : ""}`;
+  btn.innerHTML = `Recurring <span class="tbadge">${badge}</span> <span class="car">▸</span>`;
+  btn.title = `${hits.length} merchant${hits.length === 1 ? "" : "s"} on this card bill like a subscription` +
+    (stale.length ? ` · ${stale.length} projection${stale.length === 1 ? "" : "s"} past due` : "");
+
   $("#recurBody").hidden = !open;
-  $("#recurToggle").textContent = open ? "hide" : "show";
   if (!open) return;
 
   const host = $("#recurHits"); host.innerHTML = "";

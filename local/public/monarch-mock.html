@@ -1,0 +1,646 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MOCKUP — Monarch-style reorg (Phase M)</title>
+<link rel="stylesheet" href="./theme.css" />
+<script src="./theme-boot.js"></script>
+<!--
+  STATIC MOCKUP for the Monarch-style reorg plan — same convention as
+  cards-mock.html / theme-mock.html: hardcoded numbers, no server, nothing
+  writes, no API calls. The real theme.css + settings.js are both wired in,
+  so the gear (bottom-left) lets you flip every color family and light/dark
+  mode and check this layout against all of them — that's the whole point
+  of reviewing it here before anything gets built for real.
+
+  This Paycheck is NOT mocked here — it stays exactly as it is. The sidebar
+  below links to the real ./paycheck.html so it sits alongside the new
+  pages with nothing about it changed.
+
+  The Ledger (./) also isn't mocked here, but for a different reason: there
+  is no separate "Transactions" page in this plan anymore (amended after
+  the first draft) — the real Ledger's existing per-account dropdown just
+  gains an "All accounts" option, filters, and a summary strip. That's a
+  change to a real page's behavior, not a static layout to approve, so it
+  gets reviewed when it's actually built rather than faked here. Its
+  default (one account selected) stays pixel-identical to today.
+
+  Decisions this mock bakes in (see the box under the banner):
+    - Per-person scoping defaults everywhere, "Everyone" is an opt-in pill,
+      not the default — the opposite of how Monarch itself behaves.
+    - Credit score is a manually-typed number, not a bureau feed.
+    - "Refresh" on Accounts re-pulls the published snapshot, not a bank sync.
+    - Investments is a balance-over-time record per account plus an outbound
+      link to where it's actually managed (Fidelity/Vanguard/Fundrise) — not
+      a holdings/securities tracker, not a backtest against the S&P 500.
+    - Forecasting is a single user-assumption projection line — no
+      Monte-Carlo "chance of success," since there's no honest basis for one.
+    - There is no standalone Transactions page — that would just duplicate
+      the Ledger. The real Ledger gains an "All accounts" option instead.
+-->
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; background: var(--bg); color: var(--text); font-size: 14px; }
+  button, select, input { font: inherit; color: inherit; }
+  .muted { color: var(--muted); } .sm { font-size: 12px; }
+  .pos { color: var(--pos); } .neg { color: var(--neg); } .warnc { color: var(--warn); }
+  .num { font-variant-numeric: tabular-nums; }
+  .btn { background: var(--accent); border: none; color: var(--on-accent); border-radius: 8px; padding: 7px 14px; cursor: pointer; font-weight: 600; }
+  .btn:hover { filter: var(--btn-hover-filter); }
+  .btn.ghost { background: var(--accent-weak); color: var(--text); }
+  a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+
+  /* ---- mock banner (same convention as cards-mock.html) ------------------ */
+  .mockbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 24px; border-bottom: 1px solid var(--banner-warn-line); background: var(--banner-warn-bg); }
+  .mockbar b { color: var(--warn); }
+  .mockbar .sp { flex: 1; }
+  .decisions { margin: 14px 24px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); font-size: 13px; }
+  .decisions b { display: block; margin-bottom: 6px; }
+  .decisions ul { margin: 0; padding-left: 18px; }
+  .decisions li { margin: 3px 0; }
+
+  /* ---- shell: sidebar + main -------------------------------------------- */
+  .shell { display: flex; align-items: stretch; min-height: calc(100vh - 56px); }
+  .sidebar { width: 210px; flex: 0 0 auto; background: var(--panel); border-right: 1px solid var(--line); padding: 14px 10px; position: sticky; top: 0; align-self: flex-start; }
+  .sidebar .grp { margin-bottom: 16px; }
+  .sidebar .grp-label { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); padding: 0 10px; margin-bottom: 4px; }
+  .sidebar a { display: block; color: var(--muted); text-decoration: none; padding: 8px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; margin-bottom: 1px; }
+  .sidebar a:hover { color: var(--text); background: var(--panel-2); }
+  .sidebar a.active { color: var(--text); background: var(--accent-weak); }
+  .sidebar a .tag { float: right; font-weight: 500; font-size: 10px; color: var(--muted); }
+  main.content { flex: 1; min-width: 0; padding: 20px 28px 100px; max-width: 1180px; }
+  .page { display: none; }
+  .page.active { display: block; }
+  .pagehead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .pagehead h1 { font-size: 20px; margin: 0; }
+  .pagehead .sp { flex: 1; }
+
+  /* ---- person-scope pill (extracted dashboard.js pattern) ---------------- */
+  .pscope { display: inline-flex; align-items: center; gap: 6px; }
+  .pscope .lbl { color: var(--muted); font-size: 12px; margin-right: 2px; }
+  .pscope button { display: inline-flex; align-items: center; gap: 6px; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); border-radius: 999px; padding: 4px 12px 4px 5px; cursor: pointer; }
+  .pscope button.everyone { padding: 5px 12px; }
+  .pscope button.on { border-color: var(--accent); color: var(--text); background: var(--accent-weak); }
+  .pscope .av { width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-size: 10px; font-weight: 700; }
+
+  /* ---- generic card / panel ---------------------------------------------- */
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 12px; display: flex; align-items: center; gap: 8px; }
+  .card h2 .sp { flex: 1; } .card h2 a { font-weight: 600; text-decoration: none; color: var(--accent); font-size: 11px; text-transform: none; letter-spacing: 0; }
+
+  /* ---- widget grid (Dashboard) -------------------------------------------- */
+  .widgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .widgets .card.span2 { grid-column: span 2; }
+  @media (max-width: 760px) { .widgets .card.span2 { grid-column: span 1; } }
+  .bar-track { height: 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); overflow: hidden; }
+  .bar-track > i { display: block; height: 100%; background: var(--accent); }
+  .bar-track > i.pos { background: var(--pos); }
+  .bar-row { display: flex; justify-content: space-between; font-size: 12px; margin: 4px 0 8px; }
+  .credit-score { display: flex; align-items: center; gap: 14px; }
+  .credit-score .av { width: 40px; height: 40px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; font-weight: 700; }
+  .credit-score .num { font-size: 26px; font-weight: 800; }
+  .credit-score .pill { font-size: 11px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--banner-warn-bg); color: var(--warn); border: 1px solid var(--banner-warn-line); }
+  .scale { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--neg), var(--warn), var(--pos)); margin-top: 8px; position: relative; }
+  .scale i { position: absolute; top: -3px; width: 2px; height: 12px; background: var(--text); }
+  .spark { display: block; }
+  .list-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .list-row:last-child { border-bottom: none; }
+  .ico { width: 30px; height: 30px; border-radius: 50%; background: var(--panel-2); display: grid; place-items: center; font-size: 14px; flex: 0 0 auto; }
+  .list-row .mid { flex: 1; min-width: 0; }
+  .list-row .mid .t { font-weight: 600; } .list-row .mid .s { color: var(--muted); font-size: 11px; }
+  .list-row .amt { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+  .goal-mini { margin-bottom: 10px; } .goal-mini:last-child { margin-bottom: 0; }
+  .goal-mini .gh { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+
+  /* ---- Accounts page ------------------------------------------------------ */
+  .acc-layout { display: grid; grid-template-columns: 1fr 300px; gap: 18px; align-items: start; }
+  @media (max-width: 860px) { .acc-layout { grid-template-columns: 1fr; } }
+  .acc-group { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 14px; overflow: hidden; }
+  .acc-group .ghead { display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--panel-2); border-bottom: 1px solid var(--line); font-weight: 700; }
+  .acc-group .ghead .sp { flex: 1; }
+  .acc-row { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-bottom: 1px solid var(--line); }
+  .acc-row:last-child { border-bottom: none; }
+  .acc-row .ico { background: var(--accent-weak); }
+  .acc-row .mid { flex: 1; } .acc-row .mid .t { font-weight: 600; } .acc-row .mid .s { color: var(--muted); font-size: 11px; display: flex; gap: 6px; align-items: center; }
+  .acc-row .bal { font-variant-numeric: tabular-nums; font-weight: 700; }
+  .acc-row .bal.neg { color: var(--neg); }
+  .sumline { display: flex; justify-content: space-between; align-items: center; font-size: 13px; padding: 7px 0; }
+  .sumline .sw { width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; display: inline-block; }
+  .summary-total { font-size: 22px; font-weight: 800; }
+
+  /* ---- shared key/value row (Recurring's summary strip) ------------------- */
+  .stat-kv { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .stat-kv:last-child { border-bottom: none; }
+
+  /* ---- Reports page: donut + simplified sankey --------------------------- */
+  #rtabs { margin-bottom: 16px; }
+  .donut path { stroke: var(--panel); stroke-width: 2; }
+  .legend { display: grid; grid-template-columns: auto 1fr auto auto; gap: 7px 14px; align-items: center; font-size: 13px; }
+  .legend .sw { width: 12px; height: 12px; border-radius: 3px; }
+  .legend .amt { font-variant-numeric: tabular-nums; text-align: right; }
+  .legend .pct { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+  .sankey-row { display: grid; grid-template-columns: 160px 1fr 110px; align-items: center; gap: 10px; margin-bottom: 7px; font-size: 13px; }
+  .sankey-row .flowbar { height: 22px; border-radius: 5px; background: var(--accent-weak); position: relative; overflow: hidden; }
+  .sankey-row .flowbar > i { display: block; height: 100%; background: var(--accent); }
+  .sankey-row .amt { text-align: right; font-variant-numeric: tabular-nums; }
+  .flow-stage-label { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 14px 0 6px; }
+
+  /* ---- Recurring page ------------------------------------------------------ */
+  .bucket { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 10px; overflow: hidden; background: var(--panel); }
+  .bucket-head { display: flex; align-items: center; gap: 10px; padding: 11px 16px; background: var(--panel-2); cursor: pointer; }
+  .bucket-head .car { color: var(--muted); font-size: 12px; }
+  .bucket-head .ttl { font-weight: 700; } .bucket-head .sp { flex: 1; }
+  .bucket-body { padding: 0; } .bucket.collapsed .bucket-body { display: none; }
+  .rec-row { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--line); }
+  .rec-row .mid { flex: 1; } .rec-row .mid .t { font-weight: 600; } .rec-row .mid .s { color: var(--muted); font-size: 11px; }
+  .rec-row .amt { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tag-sm { font-size: 10px; border-radius: 999px; padding: 2px 8px; font-weight: 700; margin-left: 6px; }
+  .tag-sm.overdue { background: var(--banner-warn-bg); color: var(--warn); border: 1px solid var(--banner-warn-line); }
+
+  /* ---- Goals page ----------------------------------------------------------- */
+  .view-switch { display: inline-flex; gap: 2px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
+  .view-switch a, .view-switch button { color: var(--muted); text-decoration: none; padding: 6px 16px; border-radius: 999px; font-size: 13px; font-weight: 600; background: none; border: none; cursor: pointer; }
+  .view-switch a.active, .view-switch button.active { color: var(--on-accent); background: var(--accent); }
+  .goal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; margin-top: 16px; }
+  .goal-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .goal-card .gi { font-size: 22px; margin-bottom: 8px; }
+  .goal-card .gt { font-weight: 700; margin-bottom: 2px; } .goal-card .gd { color: var(--muted); font-size: 11px; margin-bottom: 10px; }
+  .goal-card .gamt { display: flex; justify-content: space-between; font-size: 13px; margin-top: 8px; }
+
+  /* ---- Investments page ------------------------------------------------------ */
+  .inv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin-top: 14px; }
+  .inv-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .inv-card .ih { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .inv-card .ih .t { font-weight: 700; flex: 1; } .inv-card .ih .inst { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; }
+  .inv-card .bal { font-size: 20px; font-weight: 800; margin-bottom: 8px; }
+  .ln { fill: none; stroke: var(--chart-line); stroke-width: 2; }
+
+  /* ---- Forecasting page -------------------------------------------------------- */
+  .fc-layout { display: grid; grid-template-columns: 1fr 280px; gap: 20px; align-items: start; }
+  @media (max-width: 860px) { .fc-layout { grid-template-columns: 1fr; } }
+  .gl { stroke: var(--line); stroke-width: 1; } .gl.axis { stroke: var(--muted); }
+  .gtext { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+  .proj-line { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+  .sliders { display: grid; gap: 11px; }
+  .sl { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; font-size: 12px; }
+  .sl .k { color: var(--muted); } .sl .v { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .sl input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+  .note { font-size: 12px; color: var(--muted); margin-top: 10px; }
+</style>
+</head>
+<body>
+
+<div class="mockbar">
+  <b>MOCKUP</b>
+  <span>Static sample data, no server, nothing writes. Gear (bottom-left) switches color family/mode — check this layout against all of them.</span>
+  <span class="sp"></span>
+</div>
+
+<div class="decisions">
+  <b>Decisions this mock is built on</b>
+  <ul>
+    <li><b>Per-person stays the default, everywhere.</b> Every new page opens scoped to the selected person (+ shared items); "Everyone" is a pill you opt into, not the default — the <i>opposite</i> of how Monarch itself pools two people's data.</li>
+    <li><b>Credit score is typed in, not pulled from a bureau</b> — there's no credit feed to connect.</li>
+    <li><b>"Refresh" on Accounts re-pulls the published snapshot</b> (the existing local⇄site sync), not a bank/Plaid-style refresh.</li>
+    <li><b>Investments is a balance-over-time record per account + a link out</b> to Fidelity/Vanguard/Fundrise — not a holdings tracker, not a backtest vs. the S&amp;P 500.</li>
+    <li><b>Forecasting is one projection line from your own typed-in assumptions</b> — no Monte-Carlo "chance of success," since there's no honest basis to compute one.</li>
+    <li><b>No standalone Transactions page</b> — that would just duplicate the Ledger. The real Ledger (not mocked on this page) gains an "All accounts" option, filters, and a summary strip instead.</li>
+  </ul>
+</div>
+
+<div class="shell">
+  <nav class="sidebar" id="sidebar">
+    <div class="grp">
+      <div class="grp-label">Your ledger</div>
+      <a href="./">Ledger</a>
+      <a href="./paycheck.html">This Paycheck</a>
+    </div>
+    <div class="grp">
+      <div class="grp-label">Overview</div>
+      <a href="#" data-page="dashboard" class="active">Dashboard</a>
+    </div>
+    <div class="grp">
+      <div class="grp-label">Money</div>
+      <a href="#" data-page="accounts">Accounts</a>
+      <a href="#" data-page="reports">Reports</a>
+      <a href="#" data-page="recurring">Recurring</a>
+    </div>
+    <div class="grp">
+      <div class="grp-label">Planning</div>
+      <a href="#" data-page="goals">Goals</a>
+      <a href="#" data-page="investments">Investments</a>
+      <a href="#" data-page="forecasting">Forecasting</a>
+    </div>
+    <div class="grp">
+      <div class="grp-label">Editors (local-only)</div>
+      <a href="./plan.html">Plan targets</a>
+      <a href="./csp.html">Spending Plan</a>
+    </div>
+  </nav>
+
+  <main class="content">
+
+    <!-- ================= DASHBOARD ================= -->
+    <section class="page active" id="page-dashboard">
+      <div class="pagehead">
+        <h1>Good afternoon, Woody!</h1>
+        <span class="sp"></span>
+        <span class="pscope"><span class="lbl">View</span>
+          <button class="on"><span class="av">W</span>Woody</button>
+          <button><span class="av">R</span>Ruwaida</button>
+          <button class="everyone">Everyone</button>
+        </span>
+      </div>
+
+      <div class="widgets">
+        <div class="card">
+          <h2>Budget — December 2026<span class="sp"></span><a href="./csp.html">Spending Plan ↗</a></h2>
+          <div class="bar-row"><span>Income</span><span>$0 of $3,410 planned</span></div>
+          <div class="bar-track"><i class="pos" style="width:0%"></i></div>
+          <div class="bar-row" style="margin-top:12px"><span>Expenses</span><span>$17 of $4,270 planned</span></div>
+          <div class="bar-track"><i style="width:0.4%"></i></div>
+        </div>
+
+        <div class="card">
+          <h2>Credit score <span class="sp"></span><button class="btn ghost sm" style="padding:3px 9px">Edit</button></h2>
+          <div class="credit-score">
+            <div class="av">W</div>
+            <div>
+              <div><span class="num">644</span> <span class="pill">Fair</span></div>
+              <div class="scale"><i style="left:38%"></i></div>
+              <div class="muted sm" style="margin-top:6px">Typed in manually — last updated Dec 1. No bureau connection.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card span2">
+          <h2>Spending — this month vs. last</h2>
+          <svg class="spark" viewBox="0 0 560 90" width="100%" height="90">
+            <polyline class="ln" points="10,78 90,30 180,32 270,28 360,20 450,14 550,10" style="stroke:var(--accent)"/>
+            <polyline class="ln" points="10,70 90,55 180,40 270,35 360,25 450,18 550,12" style="stroke:var(--line);stroke-dasharray:4 4"/>
+          </svg>
+          <div class="muted sm">$16.76 this month · <span style="color:var(--accent)">●</span> this month &nbsp; <span style="color:var(--line)">●</span> last month</div>
+        </div>
+
+        <div class="card">
+          <h2>Net worth</h2>
+          <div class="summary-total">$3,829.56</div>
+          <div class="pos sm">↗ $215.80 (6%) this month</div>
+          <svg class="spark" viewBox="0 0 260 60" width="100%" height="60" style="margin-top:8px">
+            <polyline class="ln" points="4,52 60,40 120,30 180,20 256,8"/>
+          </svg>
+        </div>
+
+        <div class="card">
+          <h2>Transactions<span class="sp"></span><a href="./" title="Opens the real Ledger's new All-accounts view">All ↗</a></h2>
+          <div class="list-row"><span class="ico">🛍️</span><span class="mid"><span class="t">Discover</span><span class="s">Shopping</span></span><span class="amt">$7.44</span></div>
+          <div class="list-row"><span class="ico">💳</span><span class="mid"><span class="t">Goldman Sachs</span><span class="s">Credit Card Payment</span></span><span class="amt">$50.00</span></div>
+          <div class="list-row"><span class="ico">🔁</span><span class="mid"><span class="t">Fundrise</span><span class="s">Transfer</span></span><span class="amt">$10.00</span></div>
+          <div class="list-row"><span class="ico">🍽️</span><span class="mid"><span class="t">InReach</span><span class="s">Dining Out</span></span><span class="amt">$2.50</span></div>
+        </div>
+
+        <div class="card">
+          <h2>Recurring<span class="sp"></span><a href="#" data-page="recurring">All ↗</a></h2>
+          <div class="list-row"><span class="ico">🏠</span><span class="mid"><span class="t">Bilt</span><span class="s">Monthly · Dec 2</span></span><span class="amt">$1,206.70</span></div>
+          <div class="list-row"><span class="ico">🏛️</span><span class="mid"><span class="t">IRS</span><span class="s">Monthly · Dec 2</span></span><span class="amt">$150.00</span></div>
+          <div class="list-row"><span class="ico">📺</span><span class="mid"><span class="t">Netflix</span><span class="s">Monthly · Dec 9</span></span><span class="amt">$19.99</span></div>
+          <div class="muted sm" style="margin-top:6px">+6 more in the next 30 days</div>
+        </div>
+
+        <div class="card">
+          <h2>Goals<span class="sp"></span><a href="#" data-page="goals">All ↗</a></h2>
+          <div class="goal-mini"><div class="gh"><span>Emergency Fund</span><span class="muted">$0 / —</span></div><div class="bar-track"><i style="width:0%"></i></div></div>
+          <div class="goal-mini"><div class="gh"><span>Wedding <span class="muted sm">shared</span></span><span class="muted">$752 / $5,000</span></div><div class="bar-track"><i class="pos" style="width:15%"></i></div></div>
+          <div class="goal-mini"><div class="gh"><span>Vacations</span><span class="muted">$0 / —</span></div><div class="bar-track"><i style="width:0%"></i></div></div>
+        </div>
+
+        <div class="card">
+          <h2>Investments<span class="sp"></span><a href="#" data-page="investments">All ↗</a></h2>
+          <div class="summary-total" style="font-size:20px">$38,082.21</div>
+          <div class="list-row"><span class="mid"><span class="t">401(k) — Cox Enterprises</span></span><span class="amt">$35,593.20</span></div>
+          <div class="list-row"><span class="mid"><span class="t">Roth IRA</span></span><span class="amt">$2,143.46</span></div>
+          <div class="list-row"><span class="mid"><span class="t">Individual brokerage</span></span><span class="amt">$120.53</span></div>
+        </div>
+
+        <div class="card">
+          <h2>Sync status<span class="sp"></span><a href="./csp.html">Full detail ↗</a></h2>
+          <div class="list-row"><span class="ico" style="background:var(--banner-ok-bg)">✓</span><span class="mid"><span class="t">Savings goals</span><span class="s">on track</span></span></div>
+          <div class="list-row"><span class="ico" style="background:var(--banner-warn-bg)">!</span><span class="mid"><span class="t">Debt payoff</span><span class="s">watching — 1 card</span></span></div>
+          <div class="list-row"><span class="ico" style="background:var(--banner-ok-bg)">✓</span><span class="mid"><span class="t">Investments</span><span class="s">on track</span></span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= ACCOUNTS ================= -->
+    <section class="page" id="page-accounts">
+      <div class="pagehead">
+        <h1>Accounts</h1>
+        <span class="sp"></span>
+        <span class="pscope"><span class="lbl">View</span><button class="on"><span class="av">W</span>Woody</button><button><span class="av">R</span>Ruwaida</button><button class="everyone">Everyone</button></span>
+        <button class="btn ghost" title="Re-pulls the published snapshot, not a bank sync">↻ Refresh from site</button>
+      </div>
+
+      <div class="acc-layout">
+        <div>
+          <div class="acc-group">
+            <div class="ghead">Cash <span class="sp"></span><span>$761.39</span></div>
+            <div class="acc-row"><span class="ico">🏦</span><span class="mid"><span class="t">Woody — Checking</span><span class="s">Checking · Woody</span></span><span class="bal">$761.39</span></div>
+          </div>
+          <div class="acc-group">
+            <div class="ghead">Credit Cards <span class="sp"></span><span class="neg">−$6,618.53</span></div>
+            <div class="acc-row"><span class="ico">💳</span><span class="mid"><span class="t">Citi Diamond Preferred</span><span class="s">Credit Card · Woody</span></span><span class="bal neg">−$6,618.53</span></div>
+          </div>
+          <div class="acc-group">
+            <div class="ghead">Loans <span class="sp"></span><span class="neg">−$14,050.19</span></div>
+            <div class="acc-row"><span class="ico">🚗</span><span class="mid"><span class="t">Auto Loan</span><span class="s">Loan · Woody</span></span><span class="bal neg">−$14,050.19</span></div>
+          </div>
+          <div class="acc-group">
+            <div class="ghead">Investments <span class="sp"></span><span>$38,082.21</span></div>
+            <div class="acc-row"><span class="ico">📈</span><span class="mid"><span class="t">401(k) — Cox Enterprises</span><span class="s">401k · Woody</span></span><span class="bal">$35,593.20</span></div>
+            <div class="acc-row"><span class="ico">📈</span><span class="mid"><span class="t">Roth IRA</span><span class="s">Roth IRA · Woody</span></span><span class="bal">$2,143.46</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Summary</h2>
+          <div class="summary-total">$44,953.43 <span class="sm muted" style="font-weight:400">assets</span></div>
+          <div class="sumline"><span><i class="sw" style="background:var(--accent)"></i>Investments</span><span class="num">$38,082.21</span></div>
+          <div class="sumline"><span><i class="sw" style="background:var(--pos)"></i>Cash</span><span class="num">$6,871.22</span></div>
+          <div style="height:1px;background:var(--line);margin:8px 0"></div>
+          <div class="summary-total neg" style="font-size:18px">−$41,123.87 <span class="sm muted" style="font-weight:400">liabilities</span></div>
+          <div class="sumline"><span><i class="sw" style="background:var(--warn)"></i>Loans</span><span class="num">−$32,750.19</span></div>
+          <div class="sumline"><span><i class="sw" style="background:var(--neg)"></i>Credit Cards</span><span class="num">−$8,373.68</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Transactions is NOT a separate page (amended) — the real Ledger (./)
+         gains an "All accounts" option + filters + this same summary strip
+         instead. Reviewed on the real page when Phase 3 is built, not here. -->
+
+    <!-- ================= REPORTS ================= -->
+    <section class="page" id="page-reports">
+      <div class="pagehead">
+        <h1>Reports</h1>
+        <span class="sp"></span>
+        <span class="pscope"><span class="lbl">View</span><button class="on"><span class="av">W</span>Woody</button><button><span class="av">R</span>Ruwaida</button><button class="everyone">Everyone</button></span>
+      </div>
+      <div id="rtabs" class="view-switch">
+        <button class="active" data-rtab="cashflow">Cash flow</button>
+        <button data-rtab="spending">Spending</button>
+        <button data-rtab="income">Income</button>
+      </div>
+
+      <div class="rpage active" id="rtab-cashflow">
+        <div class="card">
+          <h2>All time — $22,849.95 in, $21,730.75 out, $1,119.20 net (4.9% savings rate)</h2>
+          <div class="flow-stage-label">Income</div>
+          <div class="sankey-row"><span>Paychecks</span><div class="flowbar"><i style="width:98.8%"></i></div><span class="amt">$22,567.85</span></div>
+          <div class="flow-stage-label">→ Net income → split into</div>
+          <div class="sankey-row"><span>Fixed Costs</span><div class="flowbar"><i style="width:85.3%"></i></div><span class="amt">$19,492.64</span></div>
+          <div class="sankey-row"><span>Guilt-Free Spending</span><div class="flowbar"><i style="width:7.3%"></i></div><span class="amt">$1,662.11</span></div>
+          <div class="sankey-row"><span>Net Income (saved)</span><div class="flowbar"><i class="pos" style="width:4.9%"></i></div><span class="amt pos">$1,119.20</span></div>
+          <div class="flow-stage-label">→ Fixed Costs breaks down into</div>
+          <div class="sankey-row"><span>Housing</span><div class="flowbar"><i style="width:31%"></i></div><span class="amt">$6,086.38</span></div>
+          <div class="sankey-row"><span>Debt Payments</span><div class="flowbar"><i style="width:29%"></i></div><span class="amt">$5,633.93</span></div>
+          <div class="sankey-row"><span>Subscriptions</span><div class="flowbar"><i style="width:18%"></i></div><span class="amt">$3,502.80</span></div>
+        </div>
+      </div>
+
+      <div class="rpage" id="rtab-spending" style="display:none">
+        <div class="card">
+          <h2>Spending by category — all time, $21,730.75 total</h2>
+          <div style="display:flex;gap:32px;flex-wrap:wrap;align-items:center">
+            <svg class="donut" viewBox="0 0 220 220" width="200" height="200">
+              <circle cx="110" cy="110" r="90" fill="none" stroke="var(--cat-housing)" stroke-width="20" stroke-dasharray="158 406" />
+              <circle cx="110" cy="110" r="90" fill="none" stroke="var(--cat-loan)" stroke-width="20" stroke-dasharray="146 406" stroke-dashoffset="-158" />
+              <circle cx="110" cy="110" r="90" fill="none" stroke="var(--cat-card)" stroke-width="20" stroke-dasharray="91 406" stroke-dashoffset="-304" />
+              <circle cx="110" cy="110" r="90" fill="none" stroke="var(--cat-other)" stroke-width="20" stroke-dasharray="40 406" stroke-dashoffset="-395" />
+              <circle cx="110" cy="110" r="90" fill="none" stroke="var(--cat-food)" stroke-width="20" stroke-dasharray="20 406" stroke-dashoffset="-435" />
+              <text x="110" y="106" text-anchor="middle" fill="var(--text)" font-size="20" font-weight="700">$21,731</text>
+              <text x="110" y="124" text-anchor="middle" fill="var(--muted)" font-size="10">total</text>
+            </svg>
+            <div class="legend">
+              <span class="sw" style="background:var(--cat-housing)"></span><span>Housing</span><span class="amt">$6,086.38</span><span class="pct">28%</span>
+              <span class="sw" style="background:var(--cat-loan)"></span><span>Debt Payments</span><span class="amt">$5,633.93</span><span class="pct">25.9%</span>
+              <span class="sw" style="background:var(--cat-card)"></span><span>Subscriptions</span><span class="amt">$3,502.80</span><span class="pct">16.1%</span>
+              <span class="sw" style="background:var(--cat-other)"></span><span>Miscellaneous</span><span class="amt">$1,622.48</span><span class="pct">7.5%</span>
+              <span class="sw" style="background:var(--cat-food)"></span><span>Dining Out</span><span class="amt">$827.18</span><span class="pct">3.8%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rpage" id="rtab-income" style="display:none">
+        <div class="card">
+          <h2>Income by category — all time, $22,849.95 total</h2>
+          <div style="display:flex;gap:32px;flex-wrap:wrap;align-items:center">
+            <svg class="donut" viewBox="0 0 220 220" width="200" height="200">
+              <circle cx="110" cy="110" r="90" fill="none" stroke="var(--cat-savings)" stroke-width="20" stroke-dasharray="401 406" />
+              <circle cx="110" cy="110" r="90" fill="none" stroke="var(--cat-investments)" stroke-width="20" stroke-dasharray="4 406" stroke-dashoffset="-401" />
+              <text x="110" y="106" text-anchor="middle" fill="var(--text)" font-size="20" font-weight="700">$22,850</text>
+              <text x="110" y="124" text-anchor="middle" fill="var(--muted)" font-size="10">total</text>
+            </svg>
+            <div class="legend">
+              <span class="sw" style="background:var(--cat-savings)"></span><span>Paychecks</span><span class="amt">$22,567.85</span><span class="pct">98.8%</span>
+              <span class="sw" style="background:var(--cat-investments)"></span><span>Other + Interest</span><span class="amt">$282.10</span><span class="pct">1.2%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= RECURRING ================= -->
+    <section class="page" id="page-recurring">
+      <div class="pagehead">
+        <h1>Recurring</h1>
+        <span class="sp"></span>
+        <span class="pscope"><span class="lbl">View</span><button class="on"><span class="av">W</span>Woody</button><button><span class="av">R</span>Ruwaida</button><button class="everyone">Everyone</button></span>
+      </div>
+      <div class="card" style="margin-bottom:16px">
+        <div class="stat-kv"><span class="muted">Expenses due this month</span><span>$2,559.76</span></div>
+        <div class="stat-kv"><span class="muted">Income expected</span><span class="pos">$3.00</span></div>
+      </div>
+
+      <div class="bucket" id="buck-overdue">
+        <div class="bucket-head" onclick="toggleBucket(this)"><span class="car">▾</span><span class="ttl">Overdue</span><span class="tag-sm overdue">2</span><span class="sp"></span></div>
+        <div class="bucket-body">
+          <div class="rec-row"><span class="mid"><span class="t">Comp Of Maryland</span><span class="s">Monthly · was due Dec 1</span></span><span class="amt">$155.97</span></div>
+          <div class="rec-row"><span class="mid"><span class="t">Georgia Power</span><span class="s">Monthly · was due Dec 1</span></span><span class="amt">$181.44</span></div>
+        </div>
+      </div>
+      <div class="bucket" id="buck-upcoming">
+        <div class="bucket-head" onclick="toggleBucket(this)"><span class="car">▾</span><span class="ttl">Upcoming — next 7 days</span><span class="sp"></span></div>
+        <div class="bucket-body">
+          <div class="rec-row"><span class="mid"><span class="t">Internal Revenue Service</span><span class="s">Monthly · Dec 2</span></span><span class="amt">$150.00</span></div>
+          <div class="rec-row"><span class="mid"><span class="t">Bilt</span><span class="s">Monthly · Dec 2</span></span><span class="amt">$1,206.70</span></div>
+        </div>
+      </div>
+      <div class="bucket collapsed" id="buck-later">
+        <div class="bucket-head" onclick="toggleBucket(this)"><span class="car">▸</span><span class="ttl">Later this month</span><span class="sp"></span></div>
+        <div class="bucket-body">
+          <div class="rec-row"><span class="mid"><span class="t">Netflix</span><span class="s">Monthly · Dec 9</span></span><span class="amt">$19.99</span></div>
+          <div class="rec-row"><span class="mid"><span class="t">Wells Fargo $760.40</span><span class="s">Monthly · Dec 16</span></span><span class="amt">$760.40</span></div>
+          <div class="rec-row"><span class="mid"><span class="t">Apple</span><span class="s">Monthly · Dec 19</span></span><span class="amt">$9.99</span></div>
+          <div class="rec-row"><span class="mid"><span class="t">OpenAI</span><span class="s">Monthly · Dec 30</span></span><span class="amt">$20.00</span></div>
+          <div class="rec-row"><span class="mid"><span class="t">AT&amp;T</span><span class="s">Monthly · Dec 30</span></span><span class="amt">$55.27</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= GOALS ================= -->
+    <section class="page" id="page-goals">
+      <div class="pagehead">
+        <h1>Goals</h1>
+        <span class="sp"></span>
+      </div>
+      <div class="view-switch">
+        <button class="active" data-gtab="saveup">Save up</button>
+        <button data-gtab="paydown">Pay down</button>
+      </div>
+
+      <div class="gpage active" id="gtab-saveup">
+        <div class="goal-grid">
+          <div class="goal-card"><div class="gi">🏖️</div><div class="gt">Vacations</div><div class="gd">No target date</div><div class="bar-track"><i style="width:0%"></i></div><div class="gamt"><span>$0.00</span><span class="muted">no target</span></div></div>
+          <div class="goal-card"><div class="gi">🎁</div><div class="gt">Gifts</div><div class="gd">No target date</div><div class="bar-track"><i style="width:0%"></i></div><div class="gamt"><span>$0.00</span><span class="muted">no target</span></div></div>
+          <div class="goal-card"><div class="gi">🧯</div><div class="gt">Emergency Fund</div><div class="gd">No target date</div><div class="bar-track"><i style="width:0%"></i></div><div class="gamt"><span>$0.00</span><span class="muted">no target</span></div></div>
+          <div class="goal-card"><div class="gi">💍</div><div class="gt">Wedding <span class="tag-sm" style="background:var(--accent-weak)">shared</span></div><div class="gd">No target date</div><div class="bar-track"><i class="pos" style="width:15%"></i></div><div class="gamt"><span>$752.51</span><span>$5,000.00</span></div></div>
+        </div>
+      </div>
+      <div class="gpage" id="gtab-paydown" style="display:none">
+        <div class="goal-grid">
+          <div class="goal-card"><div class="gi">🚗</div><div class="gt">Auto Loan</div><div class="gd">Woody · target payoff 2029-04</div><div class="bar-track"><i class="pos" style="width:22%"></i></div><div class="gamt"><span class="neg">−$14,050.19</span><span class="muted">$438/mo</span></div></div>
+          <div class="goal-card"><div class="gi">🏦</div><div class="gt">Personal Loan</div><div class="gd">Shared · target payoff 2031-01</div><div class="bar-track"><i class="pos" style="width:10%"></i></div><div class="gamt"><span class="neg">−$18,700.00</span><span class="muted">$520/mo</span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= INVESTMENTS ================= -->
+    <section class="page" id="page-investments">
+      <div class="pagehead">
+        <h1>Investments</h1>
+        <span class="sp"></span>
+        <span class="pscope"><span class="lbl">View</span><button class="on"><span class="av">W</span>Woody</button><button><span class="av">R</span>Ruwaida</button><button class="everyone">Everyone</button></span>
+      </div>
+      <div class="card" style="margin-bottom:14px">
+        <div class="summary-total">$38,082.21 <span class="sm muted" style="font-weight:400">total, selected person + shared</span></div>
+      </div>
+      <div class="inv-grid">
+        <div class="inv-card">
+          <div class="ih"><span class="t">401(k) — Cox Enterprises</span><span class="inst">Fidelity</span></div>
+          <div class="bal">$35,593.20</div>
+          <svg viewBox="0 0 280 60" width="100%" height="60"><polyline class="ln" points="4,50 60,42 120,33 180,22 276,6"/></svg>
+          <a class="btn ghost sm" style="margin-top:10px;padding:5px 12px" href="https://www.fidelity.com" target="_blank" rel="noopener">Open in Fidelity ↗</a>
+        </div>
+        <div class="inv-card">
+          <div class="ih"><span class="t">Roth IRA</span><span class="inst">Fidelity</span></div>
+          <div class="bal">$2,143.46</div>
+          <svg viewBox="0 0 280 60" width="100%" height="60"><polyline class="ln" points="4,55 60,48 120,40 180,28 276,10"/></svg>
+          <a class="btn ghost sm" style="margin-top:10px;padding:5px 12px" href="https://www.fidelity.com" target="_blank" rel="noopener">Open in Fidelity ↗</a>
+        </div>
+        <div class="inv-card">
+          <div class="ih"><span class="t">Individual brokerage</span><span class="inst">Fidelity</span></div>
+          <div class="bal">$120.53</div>
+          <svg viewBox="0 0 280 60" width="100%" height="60"><polyline class="ln" points="4,40 60,44 120,30 180,36 276,20"/></svg>
+          <a class="btn ghost sm" style="margin-top:10px;padding:5px 12px" href="https://www.fidelity.com" target="_blank" rel="noopener">Open in Fidelity ↗</a>
+        </div>
+        <div class="inv-card">
+          <div class="ih"><span class="t">Fundrise</span><span class="inst">Fundrise</span></div>
+          <div class="bal">$225.02</div>
+          <svg viewBox="0 0 280 60" width="100%" height="60"><polyline class="ln" points="4,48 60,46 120,42 180,38 276,30"/></svg>
+          <a class="btn ghost sm" style="margin-top:10px;padding:5px 12px" href="https://fundrise.com" target="_blank" rel="noopener">Open in Fundrise ↗</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= FORECASTING ================= -->
+    <section class="page" id="page-forecasting">
+      <div class="pagehead">
+        <h1>Forecasting</h1>
+        <span class="sp"></span>
+        <span class="pscope"><span class="lbl">View</span><button class="on"><span class="av">W</span>Woody</button><button><span class="av">R</span>Ruwaida</button><button class="everyone">Everyone</button></span>
+      </div>
+      <div class="fc-layout">
+        <div class="card">
+          <h2>Net worth projection — Woody</h2>
+          <svg viewBox="0 0 700 220" width="100%" height="220">
+            <line class="gl axis" x1="40" y1="190" x2="680" y2="190"/>
+            <line class="gl" x1="40" y1="140" x2="680" y2="140"/>
+            <line class="gl" x1="40" y1="90"  x2="680" y2="90"/>
+            <line class="gl" x1="40" y1="40"  x2="680" y2="40"/>
+            <text class="gtext" x="34" y="193" text-anchor="end">$0</text>
+            <text class="gtext" x="34" y="143" text-anchor="end">$100K</text>
+            <text class="gtext" x="34" y="93"  text-anchor="end">$400K</text>
+            <text class="gtext" x="34" y="43"  text-anchor="end">$700K</text>
+            <text class="gtext" x="40"  y="208">2026</text>
+            <text class="gtext" x="360" y="208">2041</text>
+            <text class="gtext" x="680" y="208" text-anchor="end">2056</text>
+            <polyline class="proj-line" points="40,188 150,178 260,160 360,130 470,95 580,55 680,18"/>
+          </svg>
+          <div class="note">One line, from the assumptions on the right — typed in, not a Monte-Carlo simulation.</div>
+        </div>
+        <div class="card">
+          <h2>Assumptions</h2>
+          <div class="sliders">
+            <div class="sl"><span class="k">Growth rate</span><span class="v">7.0%</span><input type="range" min="0" max="12" step="0.1" value="7"></div>
+            <div class="sl"><span class="k">Horizon</span><span class="v">30 yrs</span><input type="range" min="5" max="40" step="1" value="30"></div>
+            <div class="sl"><span class="k">Expense inflation</span><span class="v">3.0%</span><input type="range" min="0" max="8" step="0.1" value="3"></div>
+          </div>
+          <div class="note">Starting net worth and monthly savings rate come from your real ledger — only growth/inflation are guesses you provide.</div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script>
+  document.querySelectorAll('#sidebar a[data-page]').forEach((a) => {
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      document.querySelectorAll('#sidebar a[data-page]').forEach((x) => x.classList.remove('active'));
+      a.classList.add('active');
+      document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'));
+      document.getElementById('page-' + a.dataset.page).classList.add('active');
+    });
+  });
+  // "All →" links inside widgets also jump pages
+  document.querySelectorAll('a[data-page]').forEach((a) => {
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      document.querySelector(`#sidebar a[data-page="${a.dataset.page}"]`)?.click();
+    });
+  });
+  document.querySelectorAll('.pscope button').forEach((b) => {
+    b.addEventListener('click', () => {
+      const group = b.closest('.pscope');
+      group.querySelectorAll('button').forEach((x) => x.classList.remove('on'));
+      b.classList.add('on');
+    });
+  });
+  document.querySelectorAll('#rtabs button').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#rtabs button').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      document.querySelectorAll('.rpage').forEach((p) => p.style.display = 'none');
+      document.getElementById('rtab-' + b.dataset.rtab).style.display = '';
+    });
+  });
+  document.querySelectorAll('[data-gtab]').forEach((b) => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('[data-gtab]').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      document.querySelectorAll('.gpage').forEach((p) => p.style.display = 'none');
+      document.getElementById('gtab-' + b.dataset.gtab).style.display = '';
+    });
+  });
+  function toggleBucket(head) {
+    const b = head.closest('.bucket');
+    b.classList.toggle('collapsed');
+    head.querySelector('.car').textContent = b.classList.contains('collapsed') ? '▸' : '▾';
+  }
+</script>
+<script type="module" src="./settings.js"></script>
+</body>
+</html>

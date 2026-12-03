@@ -1,0 +1,850 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2026 In Review — Woody &amp; Rajna</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* === 1. MANDATORY FIXED-STAGE BASE (viewport-base.css, in full) === */
+/* ===========================================
+   FIXED 16:9 STAGE: MANDATORY BASE STYLES
+   Include this ENTIRE file in every presentation.
+   Slides are authored at 1920×1080 and scaled as a whole.
+   =========================================== */
+
+/* 1. Lock the browser viewport */
+html,
+body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--stage-bg, #000);
+}
+
+/* 2. Full-window deck viewport */
+.deck-viewport {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    background: var(--stage-bg, #000);
+}
+
+/* 3. Fixed 16:9 design canvas.
+   JavaScript sets transform: translate(...) scale(...). */
+.deck-stage {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    transform-origin: 0 0;
+    background: var(--slide-bg, #fff);
+}
+
+/* 4. Slides stack inside the fixed stage.
+   Content must be laid out at 1920×1080, not reflowed per device. */
+.slide {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    display: block;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    background: var(--slide-bg, #fff);
+}
+
+.slide.active,
+.slide.visible {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+    z-index: 1;
+}
+
+/* 5. Keep media inside authored slide bounds */
+img,
+video,
+canvas,
+svg {
+    max-width: 100%;
+    max-height: 100%;
+}
+
+/* 6. Presentation chrome stays outside the slide design system */
+.deck-controls {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    z-index: 1000;
+}
+
+/* 7. Print one fixed-size slide per page */
+@media print {
+    html,
+    body {
+        width: 1920px;
+        height: auto;
+        overflow: visible;
+        background: #fff;
+    }
+
+    .deck-viewport {
+        position: static;
+        overflow: visible;
+        background: #fff;
+    }
+
+    .deck-stage {
+        position: static;
+        width: auto;
+        height: auto;
+        transform: none !important;
+        background: none;
+    }
+
+    .slide {
+        position: relative;
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+        width: 1920px;
+        height: 1080px;
+        break-after: page;
+        page-break-after: always;
+    }
+
+    .slide:last-child {
+        break-after: auto;
+        page-break-after: auto;
+    }
+
+    .deck-controls {
+        display: none !important;
+    }
+}
+
+/* 8. Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.2s !important;
+    }
+}
+
+
+/* === 2. THEME TOKENS — Soft Gouache (pastel + organic) === */
+:root{
+  --stage-bg:#E9D8D0;            /* warm blush letterbox surround */
+  --slide-bg:#FFFBF7;            /* warm cream paper */
+  --ink:#4A3A44;                 /* deep plum-brown, never pure black */
+  --ink-2:#7A6670; --grey:#A4939C;
+  --rule:#F0DED5; --rule-2:#F8EDE6;
+  --red:#FF8E7A;                 /* coral — cost, overspend, debt up */
+  --blue:#4FBF9B;                /* mint — progress, debt down */
+  --wash-red:rgba(255,142,122,.18); --wash-blue:rgba(79,191,155,.20);
+  --lilac:#B7AFEC; --butter:#FFDB9B; --sky:#A2D4F2; --peach:#FFC6AE; --sage:#C3E5D3;
+  --font-d:'Fredoka',sans-serif; --font-b:'Nunito',sans-serif;
+  --ease:cubic-bezier(.16,1,.3,1);
+  --soft:0 10px 30px rgba(74,58,68,.07), 0 2px 6px rgba(74,58,68,.04);
+}
+*{margin:0;padding:0;box-sizing:border-box}
+.slide{font-family:var(--font-b);color:var(--ink)}
+
+/* === 3. ORGANIC SHAPES — blobs replace the Swiss grid === */
+.grid-lines i,.grid-lines b{display:none}   /* straight rules retired */
+.slide::before,.slide::after,
+.grid-lines::before,.grid-lines::after{
+  content:'';position:absolute;pointer-events:none;z-index:0;
+  border-radius:58% 42% 47% 53% / 43% 51% 49% 57%;
+}
+.slide::before{width:620px;height:560px;right:-180px;top:-170px;background:var(--peach);opacity:.30}
+.slide::after{width:430px;height:400px;left:-150px;bottom:-140px;background:var(--sage);opacity:.42}
+.grid-lines::before{width:300px;height:280px;right:220px;bottom:-110px;background:var(--butter);opacity:.34;
+  border-radius:47% 53% 62% 38% / 55% 44% 56% 45%}
+.grid-lines::after{width:210px;height:200px;left:46%;top:-90px;background:var(--lilac);opacity:.26;
+  border-radius:52% 48% 40% 60% / 60% 42% 58% 40%}
+/* vary the arrangement so no two slides read the same */
+.slide:nth-of-type(even)::before{background:var(--sky);opacity:.26;width:540px;height:520px;right:-150px;top:-190px;
+  border-radius:44% 56% 59% 41% / 52% 42% 58% 48%}
+.slide:nth-of-type(even)::after{background:var(--peach);opacity:.34}
+.slide:nth-of-type(3n)::before{background:var(--lilac);opacity:.24}
+.slide:nth-of-type(3n) .grid-lines::before{background:var(--sage);opacity:.46}
+.slide:nth-of-type(4n) .grid-lines::after{background:var(--butter);opacity:.34}
+.frame{position:absolute;inset:72px 110px 70px;z-index:2}
+
+/* === 4. SLIDE CHROME === */
+.kicker{font-family:var(--font-d);font-weight:600;font-size:17px;letter-spacing:.17em;
+  text-transform:uppercase;color:var(--ink-2)}
+.kicker span{color:var(--red)}
+h2{font-family:var(--font-d);font-weight:600;font-size:66px;line-height:1.02;
+  letter-spacing:-.018em;margin:14px 0 0}
+h2 em{font-style:normal;color:var(--red)}
+h2 .b{font-style:normal;color:var(--blue)}
+.shead{border-bottom:none;padding-bottom:20px;position:relative}
+.shead::after{content:'';position:absolute;left:0;right:0;bottom:0;height:6px;border-radius:999px;
+  background:linear-gradient(90deg,var(--peach),var(--butter) 38%,var(--sage) 68%,var(--sky))}
+.pnum{position:absolute;right:110px;bottom:30px;font-family:var(--font-d);font-weight:500;
+  font-size:17px;letter-spacing:.14em;color:var(--grey);z-index:2}
+.srcline{position:absolute;left:110px;bottom:30px;font-family:var(--font-d);font-weight:500;
+  font-size:14px;letter-spacing:.1em;text-transform:uppercase;color:var(--grey);z-index:2}
+
+/* === 5. DATA COMPONENTS — rounded cards, pill bars === */
+.tabular{font-variant-numeric:tabular-nums}
+
+/* stat cards: pastel tinted pills instead of hairline-divided cells */
+.statrow{display:grid;gap:16px;background:transparent;margin-top:28px}
+.stat{background:#fff;padding:22px 26px 24px;border-radius:26px;box-shadow:var(--soft)}
+.stat:nth-child(1){background:#FFF2EC}
+.stat:nth-child(2){background:#EFF8F3}
+.stat:nth-child(3){background:#FDF4E4}
+.stat:nth-child(4){background:#F1F2FC}
+.stat .k{font-family:var(--font-d);font-weight:600;font-size:13.5px;letter-spacing:.11em;
+  text-transform:uppercase;color:var(--ink-2)}
+.stat .v{font-family:var(--font-d);font-weight:600;font-size:50px;letter-spacing:-.02em;
+  margin-top:10px;font-variant-numeric:tabular-nums;line-height:1.04}
+.stat .v.sm{font-size:38px}
+.stat .v.r{color:var(--red)} .stat .v.b{color:var(--blue)}
+.stat .n{font-size:16px;font-weight:600;color:var(--ink-2);margin-top:9px;line-height:1.35}
+
+/* tables: soft zebra rows, no hard rules */
+table{width:100%;border-collapse:separate;border-spacing:0;margin-top:24px}
+th{font-family:var(--font-d);font-weight:600;font-size:13px;letter-spacing:.11em;
+  text-transform:uppercase;color:var(--ink-2);text-align:right;padding:0 14px 12px;border-bottom:none}
+th:first-child{text-align:left}
+td{font-size:25px;font-weight:700;text-align:right;padding:13px 14px;border-bottom:none;
+  font-variant-numeric:tabular-nums;background:transparent}
+td:first-child{text-align:left;font-family:var(--font-d);font-weight:500;font-size:21px;
+  letter-spacing:-.005em;font-variant-numeric:normal;border-radius:16px 0 0 16px}
+td:last-child{border-radius:0 16px 16px 0}
+tr:nth-child(even) td{background:rgba(255,255,255,.72)}
+tr.tot td{border-top:none;font-family:var(--font-d);font-weight:600;font-size:28px;
+  padding-top:15px;background:var(--wash-blue)}
+tr.tot td:first-child{font-weight:600}
+td.r{color:var(--red)} td.b{color:var(--blue)} td.g{color:var(--grey);font-weight:600}
+td.sm{font-size:19px;font-weight:600;color:var(--ink-2)}
+
+/* bar chart: fully rounded pills */
+.bars{margin-top:26px;display:grid;gap:9px}
+.bar{display:grid;grid-template-columns:168px 1fr 150px;align-items:center;gap:18px}
+.bar .lab{font-family:var(--font-d);font-weight:600;font-size:16px;letter-spacing:.06em;
+  text-transform:uppercase;color:var(--ink-2);text-align:right}
+.bar .track{height:30px;background:rgba(255,255,255,.8);position:relative;border-radius:999px;
+  overflow:hidden;box-shadow:inset 0 0 0 1px var(--rule)}
+.bar .fill{position:absolute;left:0;top:0;bottom:0;border-radius:999px;
+  background:linear-gradient(90deg,#CFE3F5,var(--sky));
+  transform-origin:left center;transform:scaleX(0);animation:grow 1s var(--ease) both}
+.bar .fill.r{background:linear-gradient(90deg,var(--peach),var(--red))}
+.bar .fill.b{background:linear-gradient(90deg,var(--sage),var(--blue))}
+.bar .fill.gy{background:var(--grey)}
+.bar .amt{font-family:var(--font-d);font-weight:600;font-size:24px;letter-spacing:-.015em;
+  font-variant-numeric:tabular-nums}
+@keyframes grow{to{transform:scaleX(1)}}
+
+/* two-column split: separate rounded panels */
+.split{display:grid;grid-template-columns:1fr 1fr;gap:18px;background:transparent;margin-top:26px}
+.col{background:#fff;padding:24px 26px 26px;border-radius:28px;box-shadow:var(--soft)}
+.col:nth-child(1){background:#FFF4EF}
+.col:nth-child(2){background:#F0F8F4}
+.col h3{font-family:var(--font-d);font-weight:600;font-size:30px;letter-spacing:-.015em;margin-bottom:2px}
+.col h3 .pay{font-size:18px;font-weight:500;color:var(--grey);letter-spacing:.04em;margin-left:10px}
+.col table{margin-top:12px}
+.col td{font-size:21px;padding:9px 12px}
+.col td:first-child{font-size:17px}
+.col tr:nth-child(even) td{background:rgba(255,255,255,.66)}
+.col tr.tot td{font-size:23px;padding-top:11px}
+
+/* CSP meters */
+.csp{display:grid;gap:20px;margin-top:28px}
+.cspRow{display:grid;grid-template-columns:200px 1fr 210px;align-items:center;gap:20px}
+.cspRow .lab{font-family:var(--font-d);font-weight:600;font-size:19px;letter-spacing:-.005em}
+.cspRow .lab small{display:block;font-family:var(--font-b);font-weight:600;font-size:13.5px;
+  letter-spacing:0;text-transform:none;color:var(--grey);margin-top:3px}
+.meter{height:46px;background:rgba(255,255,255,.8);position:relative;overflow:hidden;
+  border-radius:999px;box-shadow:inset 0 0 0 1px var(--rule)}
+.meter .zone{position:absolute;top:0;bottom:0;background:var(--wash-blue);border-radius:999px;
+  border-left:none;border-right:none;box-shadow:inset 0 0 0 1px rgba(79,191,155,.45)}
+.meter .fill{position:absolute;left:0;top:0;bottom:0;border-radius:999px;
+  background:linear-gradient(90deg,var(--sage),var(--blue));
+  transform-origin:left center;transform:scaleX(0);animation:grow 1.05s var(--ease) both}
+.meter .fill.over{background:linear-gradient(90deg,var(--peach),var(--red))}
+.meter .fill.under{background:linear-gradient(90deg,#DCCFD6,var(--grey))}
+.meter .fill.ok{background:linear-gradient(90deg,var(--sage),var(--blue))}
+.cspRow .fig{font-family:var(--font-d);font-weight:600;font-size:25px;letter-spacing:-.015em;
+  font-variant-numeric:tabular-nums}
+.cspRow .fig span{display:block;font-size:14px;font-weight:500;letter-spacing:.06em;
+  color:var(--grey);margin-top:3px}
+
+/* timeline */
+.tl{margin-top:24px;position:relative}
+.tlrow{display:grid;grid-template-columns:120px 190px 1fr 150px;align-items:center;gap:16px;
+  padding:12px 16px;border-bottom:none;border-radius:18px}
+.tlrow:nth-child(even){background:rgba(255,255,255,.72)}
+.tlrow .dt{font-family:var(--font-d);font-weight:600;font-size:19px;letter-spacing:.01em}
+.tlrow .frm{font-size:17px;font-weight:700;color:var(--ink-2)}
+.tlrow .to{font-size:17px;font-weight:600;color:var(--grey)}
+.tlrow .amt{font-family:var(--font-d);font-weight:600;font-size:24px;text-align:right;
+  color:var(--red);font-variant-numeric:tabular-nums}
+
+/* bottom strip */
+.strip{margin-top:auto;border-top:none;padding-top:18px;display:flex;justify-content:space-between;
+  gap:28px;position:relative}
+.strip::before{content:'';position:absolute;left:0;right:0;top:0;height:5px;border-radius:999px;
+  background:linear-gradient(90deg,var(--sky),var(--sage) 40%,var(--butter) 72%,var(--peach))}
+.strip div{font-family:var(--font-d);font-weight:600;font-size:13.5px;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--ink-2);flex:1}
+.strip b{display:block;font-size:30px;letter-spacing:-.02em;color:var(--ink);margin-top:7px;
+  font-weight:600;font-variant-numeric:tabular-nums}
+.strip b.r{color:var(--red)} .strip b.bl{color:var(--blue)}
+.flexcol{display:flex;flex-direction:column}
+
+
+
+
+/* title slide */
+.tbig{font-family:var(--font-d);font-weight:600;font-size:148px;line-height:.92;
+  letter-spacing:-.028em;margin-top:30px}
+.tbig em{font-style:normal;color:var(--red)}
+.tsub{font-size:25px;font-weight:600;color:var(--ink-2);margin-top:28px;max-width:980px;line-height:1.45}
+.trow{margin-top:auto;margin-bottom:34px}
+.trow .stat{padding:22px 24px 24px}
+.trow .stat:nth-child(5){background:#FDEFEA}
+.trow .stat .v{font-size:33px;letter-spacing:-.022em}
+.tblob,.tring{position:absolute;z-index:1;pointer-events:none}
+.tblob.b1{right:92px;top:206px;width:300px;height:280px;
+  border-radius:62% 38% 48% 52% / 44% 58% 42% 56%;
+  background:linear-gradient(142deg,var(--peach),var(--red));opacity:.9;
+  animation:bob 7.5s ease-in-out infinite}
+.tblob.b2{right:330px;top:430px;width:170px;height:158px;
+  border-radius:44% 56% 61% 39% / 57% 43% 57% 43%;
+  background:linear-gradient(150deg,var(--butter),#FFC978);opacity:.85;
+  animation:bob 9.5s ease-in-out 1.1s infinite}
+.tring{right:140px;top:520px;width:132px;height:132px;border-radius:50%;
+  border:13px solid var(--blue);animation:bob 8.5s ease-in-out .5s infinite}
+@keyframes bob{0%,100%{transform:translateY(0) rotate(0)}50%{transform:translateY(-18px) rotate(-4deg)}}
+
+/* reveal */
+.reveal{animation:up .85s var(--ease) both}
+.dl1{animation-delay:.06s}.dl2{animation-delay:.16s}.dl3{animation-delay:.28s}
+.dl4{animation-delay:.4s}.dl5{animation-delay:.52s}.dl6{animation-delay:.64s}
+@keyframes up{from{opacity:0;transform:translateY(26px)}to{opacity:1;transform:none}}
+
+/* === 6. CHROME OUTSIDE STAGE === */
+.deck-controls{display:flex;align-items:center;gap:14px;font-family:var(--font-d);
+  font-weight:600;font-size:13px;letter-spacing:.12em;color:#6B5560;
+  background:rgba(255,255,255,.82);padding:10px 18px;border-radius:999px;text-transform:uppercase;
+  box-shadow:0 6px 20px rgba(74,58,68,.14)}
+.deck-controls button{background:none;border:none;color:inherit;font:inherit;cursor:pointer;
+  letter-spacing:.2em}
+.deck-controls button:hover{color:var(--red)}
+.edit-hotzone{position:fixed;top:0;left:0;width:80px;height:80px;z-index:10000;cursor:pointer}
+.edit-toggle{position:fixed;top:16px;left:16px;z-index:10001;opacity:0;pointer-events:none;
+  transition:opacity .3s ease;background:#fff;border:2px solid var(--lilac);font-size:19px;
+  width:46px;height:46px;cursor:pointer;border-radius:50%;box-shadow:0 6px 18px rgba(74,58,68,.16)}
+.edit-toggle.show,.edit-toggle.active{opacity:1;pointer-events:auto}
+.edit-toggle.active{background:var(--peach);border-color:var(--red)}
+body.editing [data-edit]{outline:2px dashed var(--lilac);outline-offset:4px;border-radius:8px;cursor:text}
+</style>
+</head>
+<body>
+<div class="edit-hotzone"></div>
+<button class="edit-toggle" id="editToggle" title="Edit mode (E)">&#9998;</button>
+<div class="deck-viewport">
+<div class="deck-stage" id="stage">
+<section class="slide active" data-slide="1">
+<div class="grid-lines"></div>
+<div class="tblob b1 reveal dl4"></div>
+<div class="tblob b2 reveal dl5"></div>
+<div class="tring reveal dl5"></div>
+<div class="frame flexcol">
+<div class="kicker reveal dl1" data-edit>Woody <span>&amp;</span> Rajna &mdash; Annual Ledger Review</div>
+<h1 class="tbig reveal dl2" data-edit>2026<br>In <em>Review</em></h1>
+<div class="tsub reveal dl3" data-edit>January 1 &mdash; November 27, 2026. Every figure reconciled to source statements.</div>
+<div class="statrow trow reveal dl6" style="grid-template-columns:repeat(5,1fr)">
+<div class="stat"><div class="k">Gross from work</div><div class="v sm">$116,675.23</div></div>
+<div class="stat"><div class="k">Net received</div><div class="v sm">$96,624.87</div></div>
+<div class="stat"><div class="k">Invested</div><div class="v sm b">$14,960.99</div></div>
+<div class="stat"><div class="k">Saved, net</div><div class="v sm">$1,605.10</div></div>
+<div class="stat"><div class="k">Debt</div><div class="v sm r">$47,387</div></div>
+</div>
+</div>
+<div class="pnum">01 / 14</div>
+</section>
+<section class="slide" data-slide="2">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>01 &mdash; Income <span>/</span> From Work</div>
+<h2 data-edit>Gross <em>&amp;</em> Net</h2></div>
+<div class="statrow" style="grid-template-columns:repeat(3,1fr)">
+<div class="stat reveal dl1"><div class="k">Combined gross</div><div class="v">$116,675.23</div><div class="n">Woody salary-derived &middot; Rajna untaxed</div></div>
+<div class="stat reveal dl2"><div class="k">Combined net received</div><div class="v">$96,624.87</div><div class="n">35 deposits into checking</div></div>
+<div class="stat reveal dl3"><div class="k">Withheld &amp; deducted</div><div class="v r">$20,050.36</div><div class="n">23.6% of Woody&rsquo;s gross &middot; none of Rajna&rsquo;s</div></div>
+</div>
+<div class="split reveal dl4">
+<div class="col"><h3>Woody<span class="pay">biweekly</span></h3>
+<table><tr><td>Gross earned</td><td>$84,896.41</td></tr>
+<tr><td>Net received</td><td>$64,846.05</td></tr>
+<tr><td>Withheld + deducted</td><td class="r">$20,050.36</td></tr>
+<tr><td class="sm">Effective deduction rate</td><td class="sm">23.6%</td></tr>
+<tr><td class="sm">Salary Jan 1 &ndash; Mar 16</td><td class="sm">$91,494.00</td></tr>
+<tr class="tot"><td>Salary Mar 17 onward</td><td>$94,238.82</td></tr></table></div>
+<div class="col"><h3>Rajna<span class="pay">monthly</span></h3>
+<table><tr><td>Gross earned</td><td>$31,778.82</td></tr>
+<tr><td>Net received</td><td>$31,778.82</td></tr>
+<tr><td>Withheld</td><td class="g">$0.00</td></tr>
+<tr><td class="sm">Monthly before raise</td><td class="sm">$3,081.92</td></tr>
+<tr><td class="sm">Monthly after raise (Sept)</td><td class="sm">$3,579.43</td></tr>
+<tr class="tot"><td>Annualized at new rate</td><td class="b">$42,953.16</td></tr></table></div>
+</div>
+<div class="strip"><div>Woody full-year gross<b class="tabular">$93,674.82</b></div>
+<div>Rajna raise<b class="bl tabular">+$497.51 / mo</b></div>
+<div>Raise annualized<b class="bl tabular">+$5,970.12</b></div>
+<div>Combined annualized<b class="tabular">$136,627.98</b></div></div>
+</div>
+<div class="srcline">Payroll deposits &middot; salary figures as provided</div><div class="pnum">02 / 14</div>
+</section>
+<section class="slide" data-slide="3">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>02 &mdash; Tax Season <span>/</span> 2025 Returns</div>
+<h2 data-edit>What We <em>Owed</em></h2></div>
+<div class="statrow reveal dl1" style="grid-template-columns:repeat(4,1fr)">
+<div class="stat"><div class="k">Woody &mdash; refunded</div><div class="v b">+$246</div><div class="n">Federal $163 &middot; Georgia $83</div></div>
+<div class="stat"><div class="k">Rajna &mdash; owed</div><div class="v r">$5,160</div><div class="n">Federal, Georgia and Maryland</div></div>
+<div class="stat"><div class="k">Household net</div><div class="v r">&minus;$4,914</div><div class="n">Owed minus refunded</div></div>
+<div class="stat"><div class="k">Paid down in 2026</div><div class="v sm">$3,012.76</div><div class="n">20 scheduled payments</div></div>
+</div>
+<div class="split reveal dl3" style="grid-template-columns:1fr 1fr">
+<div class="col"><h3>Woody<span class="pay">2025 return</span></h3>
+<table><tr><td>Total income</td><td>$90,320</td></tr>
+<tr><td>Federal deductions</td><td>$15,750</td></tr>
+<tr><td>Taxable income</td><td>$74,570</td></tr>
+<tr><td>Federal tax owed</td><td>$11,321</td></tr>
+<tr><td>Federal tax paid in</td><td>$11,484</td></tr>
+<tr><td>Federal refund</td><td class="b">$163</td></tr>
+<tr class="tot"><td>Georgia refund</td><td class="b">$83</td></tr></table></div>
+<div class="col"><h3>Rajna<span class="pay">2025 return</span></h3>
+<table><tr><td>Federal tax due</td><td class="r">$2,751</td></tr>
+<tr><td>Georgia tax due</td><td class="r">$1,383</td></tr>
+<tr><td>Maryland tax due</td><td class="r">$1,026</td></tr>
+<tr><td>Maryland residency</td><td class="sm">Part-year, Form 505</td></tr>
+<tr><td>IRS paid in 2026</td><td>$1,650.00</td></tr>
+<tr><td>Maryland paid in 2026</td><td>$1,362.76</td></tr>
+<tr class="tot"><td>Total due</td><td class="r">$5,160</td></tr></table></div>
+</div>
+<div class="strip"><div>Woody effective federal rate<b>12.5%</b></div>
+<div>Woody rate on taxable income<b>15.2%</b></div>
+<div>Rajna withheld at source<b>None</b></div>
+<div>Rajna still outstanding<b class="r tabular">$2,147.24</b></div></div>
+</div>
+<div class="srcline">TurboTax Home &amp; Business &middot; woody25 and rajna25 returns</div><div class="pnum">03 / 14</div>
+</section>
+<section class="slide" data-slide="4">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>03 &mdash; Investing</div>
+<h2 data-edit>Put In <em>&amp;</em> <span class="b">Grew</span></h2></div>
+<div class="statrow reveal dl1" style="grid-template-columns:repeat(4,1fr)">
+<div class="stat"><div class="k">Our own money</div><div class="v">$8,448.14</div><div class="n">Woody $8,182.14 &middot; Rajna $266.00</div></div>
+<div class="stat"><div class="k">Employer match</div><div class="v b">$6,512.85</div><div class="n">Never touches checking</div></div>
+<div class="stat"><div class="k">Market growth</div><div class="v b">$2,769.36</div><div class="n">401(k) gain + dividends</div></div>
+<div class="stat"><div class="k">Total into investments</div><div class="v">$14,960.99</div><div class="n">Ours + match</div></div>
+</div>
+<table class="reveal dl3">
+<tr><th>Account</th><th>Our contributions</th><th>Employer</th><th>Growth</th><th>Balance</th></tr>
+<tr><td>Vanguard 401(k) &mdash; Woody</td><td>$5,626.21</td><td class="b">$6,512.85</td><td class="b">$2,768.29</td><td>$34,169.20</td></tr>
+<tr><td>Fidelity Roth IRA &mdash; Woody</td><td>$2,391.14</td><td class="g">&mdash;</td><td class="g">&mdash;</td><td class="sm">$2,391.14 cost</td></tr>
+<tr><td>Fidelity Individual &mdash; Woody</td><td>$125.48</td><td class="g">&mdash;</td><td class="b">$1.07</td><td class="sm">$125.36 cost</td></tr>
+<tr><td>Fidelity HSA &mdash; Woody</td><td>$40.00</td><td class="g">&mdash;</td><td class="g">&mdash;</td><td class="sm">$0.00</td></tr>
+<tr><td>Roth IRA &mdash; Rajna</td><td>$266.00</td><td class="g">&mdash;</td><td class="g">no statement</td><td class="g">no statement</td></tr>
+<tr class="tot"><td>Total</td><td>$8,448.83</td><td class="b">$6,512.85</td><td class="b">$2,769.36</td><td>$36,685.70</td></tr>
+</table>
+<div class="strip"><div>401(k) Jan 1<b class="tabular">$19,279.10</b></div>
+<div>401(k) Sep 30<b class="bl tabular">$34,169.20</b></div>
+<div>401(k) growth<b class="bl tabular">+$14,890.10</b></div>
+<div>Match as % of our own<b class="bl">77.1%</b></div></div>
+</div>
+<div class="srcline">Vanguard quarterly &middot; Fidelity activity &middot; Q4 401(k) not yet issued</div><div class="pnum">04 / 14</div>
+</section>
+<section class="slide" data-slide="5">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>04 &mdash; Savings <span>/</span> Excluding Ring &amp; Honeymoon</div>
+<h2 data-edit>What We <em>Kept</em></h2></div>
+<table class="reveal dl1">
+<tr><th>Bucket</th><th>Jan 1</th><th>Put in</th><th>Interest</th><th>Taken out</th><th>Oct 31</th></tr>
+<tr><td>Emergency Fund</td><td>$1,015.06</td><td>$2,795.75</td><td class="b">$33.70</td><td class="r">$3,026.28</td><td>$818.23</td></tr>
+<tr><td>Wedding</td><td class="g">$0.00</td><td>$789.90</td><td class="b">$1.72</td><td class="r">$130.00</td><td>$661.62</td></tr>
+<tr><td>Apartment</td><td class="g">$0.00</td><td>$469.00</td><td class="b">$2.98</td><td class="g">$0.00</td><td>$471.98</td></tr>
+<tr><td>Vacation</td><td class="g">$0.00</td><td>$1,798.95</td><td class="b">$4.95</td><td class="r">$1,492.32</td><td>$311.58</td></tr>
+<tr class="tot"><td>Four buckets</td><td>$1,015.06</td><td>$5,853.60</td><td class="b">$43.35</td><td class="r">$4,648.60</td><td>$2,263.41</td></tr>
+</table>
+<div class="statrow reveal dl4" style="grid-template-columns:repeat(4,1fr)">
+<div class="stat"><div class="k">Net growth, four buckets</div><div class="v sm">+$1,248.35</div><div class="n">On $5,853.60 contributed</div></div>
+<div class="stat"><div class="k">Emergency Fund, year change</div><div class="v sm r">&minus;$196.83</div><div class="n">Ended lower than it started</div></div>
+<div class="stat"><div class="k">Rajna Emergency Savings</div><div class="v sm">$617.30</div><div class="n">Contributed &middot; balance inaccessible</div></div>
+<div class="stat"><div class="k">Interest earned</div><div class="v sm b">$43.35</div><div class="n">3.65% APY, Marcus</div></div>
+</div>
+<div class="strip reveal dl6"><div>Four buckets, Oct 31<b class="tabular">$2,263.41</b></div><div>Ring + honeymoon (excluded)<b class="tabular">$356.75</b></div><div>All six buckets<b class="tabular">$2,620.16</b></div><div>Withdrawn vs contributed<b class="r">79.4%</b></div></div>
+</div>
+<div class="srcline">Marcus by Goldman Sachs &middot; monthly statements through Oct 31</div><div class="pnum">05 / 14</div>
+</section>
+<section class="slide" data-slide="6">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>05 &mdash; Savings Withdrawals</div>
+<h2 data-edit>Where It <em>Went</em></h2></div>
+<div class="statrow reveal dl1" style="grid-template-columns:repeat(4,1fr)">
+<div class="stat"><div class="k">To credit cards &amp; loans</div><div class="v r">$3,059.76</div><div class="n">65.8% of all withdrawals</div></div>
+<div class="stat"><div class="k">Back to checking</div><div class="v sm">$1,264.84</div><div class="n">27.2%</div></div>
+<div class="stat"><div class="k">Between buckets</div><div class="v sm g" style="color:var(--grey)">$299.00</div><div class="n">Nets to zero</div></div>
+<div class="stat"><div class="k">Reversal</div><div class="v sm g" style="color:var(--grey)">$25.00</div><div class="n">Failed Truist transfer</div></div>
+</div>
+<div class="tl reveal dl3">
+<div class="tlrow" style="padding-bottom:9px;background:transparent">
+<div style="font-family:var(--font-d);font-weight:600;font-size:13px;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-2)">Date</div>
+<div style="font-family:var(--font-d);font-weight:600;font-size:13px;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-2)">From</div>
+<div style="font-family:var(--font-d);font-weight:600;font-size:13px;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-2)">To</div>
+<div style="font-family:var(--font-d);font-weight:600;font-size:13px;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-2);text-align:right">Amount</div></div>
+<div class="tlrow"><div class="dt">Jun 17</div><div class="frm">Emergency Fund</div><div class="to">Affirm loan</div><div class="amt">$645.93</div></div>
+<div class="tlrow"><div class="dt">Jul 10</div><div class="frm">Emergency Fund</div><div class="to">Apple Card</div><div class="amt">$583.35</div></div>
+<div class="tlrow"><div class="dt">Jul 17</div><div class="frm">Vacation</div><div class="to">Apple Card &times; 3</div><div class="amt">$622.12</div></div>
+<div class="tlrow"><div class="dt">Aug 07</div><div class="frm">Vacation</div><div class="to">Apple Card</div><div class="amt">$241.36</div></div>
+<div class="tlrow"><div class="dt">Aug 10</div><div class="frm">Emergency Fund</div><div class="to">Apple Card</div><div class="amt">$467.00</div></div>
+<div class="tlrow"><div class="dt">Sep 11</div><div class="frm">Emergency Fund</div><div class="to">Apple Card</div><div class="amt">$350.00</div></div>
+<div class="tlrow" style="border-bottom:none"><div class="dt">Oct 28</div><div class="frm">Emergency Fund</div><div class="to">Apple Card</div><div class="amt">$150.00</div></div>
+</div>
+<div class="strip"><div>Apple Card total<b class="r tabular">$2,413.83</b></div>
+<div>Affirm total<b class="r tabular">$645.93</b></div>
+<div>Raids on savings<b class="r">7</b></div>
+<div>Total withdrawn<b class="tabular">$4,648.60</b></div></div>
+</div>
+<div class="srcline">Marcus statement activity lines, Jan&ndash;Oct 2026</div><div class="pnum">06 / 14</div>
+</section>
+<section class="slide" data-slide="7">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>06 &mdash; Monthly Spending <span>/</span> Full-Coverage Months</div>
+<h2 data-edit>Most &amp; <em>Least</em> Expensive</h2></div>
+<div class="bars reveal dl1"><div class="bar"><div class="lab">Apr</div><div class="track"><div class="fill r" style="width:100%;animation-delay:0.10s"></div></div><div class="amt">$9,882.59</div></div>
+<div class="bar"><div class="lab">May</div><div class="track"><div class="fill " style="width:99.1%;animation-delay:0.16s"></div></div><div class="amt">$9,794.84</div></div>
+<div class="bar"><div class="lab">Aug</div><div class="track"><div class="fill " style="width:98.8%;animation-delay:0.22s"></div></div><div class="amt">$9,767.42</div></div>
+<div class="bar"><div class="lab">Jul</div><div class="track"><div class="fill " style="width:95.3%;animation-delay:0.28s"></div></div><div class="amt">$9,414.56</div></div>
+<div class="bar"><div class="lab">Oct</div><div class="track"><div class="fill " style="width:85.2%;animation-delay:0.34s"></div></div><div class="amt">$8,416.44</div></div>
+<div class="bar"><div class="lab">Mar</div><div class="track"><div class="fill " style="width:80.7%;animation-delay:0.40s"></div></div><div class="amt">$7,978.81</div></div>
+<div class="bar"><div class="lab">Sep</div><div class="track"><div class="fill " style="width:80.7%;animation-delay:0.46s"></div></div><div class="amt">$7,972.76</div></div>
+<div class="bar"><div class="lab">Jun</div><div class="track"><div class="fill b" style="width:79.4%;animation-delay:0.52s"></div></div><div class="amt">$7,842.63</div></div></div>
+<div class="statrow reveal dl5" style="grid-template-columns:repeat(4,1fr)">
+<div class="stat"><div class="k">Most expensive</div><div class="v sm r">April</div><div class="n">$9,882.59 &middot; 150 transactions</div></div>
+<div class="stat"><div class="k">Least expensive</div><div class="v sm b">June</div><div class="n">$7,842.63 &middot; 126 transactions</div></div>
+<div class="stat"><div class="k">Spread</div><div class="v sm">$2,039.96</div><div class="n">26% swing month to month</div></div>
+<div class="stat"><div class="k">Monthly average</div><div class="v sm">$8,883.76</div><div class="n">March&ndash;October</div></div>
+</div>
+<div class="strip"><div>Jan (partial)<b class="tabular">$4,451.09</b></div>
+<div>Feb (partial)<b class="tabular">$6,812.27</b></div>
+<div>Nov (to the 27th)<b class="tabular">$7,240.93</b></div>
+<div>Full-year spending<b class="tabular">$89,574.34</b></div></div>
+</div>
+<div class="srcline">Jan&ndash;Feb excluded: Rajna&rsquo;s three cards absent before March</div><div class="pnum">07 / 14</div>
+</section>
+<section class="slide" data-slide="8">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>07 &mdash; Debt Movement <span>/</span> Cards, Auto, Student</div>
+<h2 data-edit><span class="b">Paid Down</span> vs <em>Piled On</em></h2></div>
+<div class="bars reveal dl1" style="gap:17px;margin-top:34px"><div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Mar</div><div class="track" style="height:36px"><div class="fill b" style="width:100%;animation-delay:0.08s"></div></div><div class="amt" style="font-size:26px;color:var(--blue)">&minus;$8,990.46</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Oct</div><div class="track" style="height:36px"><div class="fill b" style="width:25.8%;animation-delay:0.12s"></div></div><div class="amt" style="font-size:26px;color:var(--blue)">&minus;$2,315.07</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Nov</div><div class="track" style="height:36px"><div class="fill b" style="width:22.7%;animation-delay:0.17s"></div></div><div class="amt" style="font-size:26px;color:var(--blue)">&minus;$2,044.89</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Jan</div><div class="track" style="height:36px"><div class="fill b" style="width:16.2%;animation-delay:0.22s"></div></div><div class="amt" style="font-size:26px;color:var(--blue)">&minus;$1,452.14</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Apr</div><div class="track" style="height:36px"><div class="fill b" style="width:4.5%;animation-delay:0.26s"></div></div><div class="amt" style="font-size:26px;color:var(--blue)">&minus;$400.90</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Feb</div><div class="track" style="height:36px"><div class="fill b" style="width:1.8%;animation-delay:0.30s"></div></div><div class="amt" style="font-size:26px;color:var(--blue)">&minus;$164.08</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Sep</div><div class="track" style="height:36px"><div class="fill r" style="width:0.5%;animation-delay:0.35s"></div></div><div class="amt" style="font-size:26px;color:var(--red)">+$2.53</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">May</div><div class="track" style="height:36px"><div class="fill r" style="width:1.1%;animation-delay:0.40s"></div></div><div class="amt" style="font-size:26px;color:var(--red)">+$102.19</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Aug</div><div class="track" style="height:36px"><div class="fill r" style="width:4.7%;animation-delay:0.44s"></div></div><div class="amt" style="font-size:26px;color:var(--red)">+$421.73</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Jul</div><div class="track" style="height:36px"><div class="fill r" style="width:7.8%;animation-delay:0.48s"></div></div><div class="amt" style="font-size:26px;color:var(--red)">+$698.17</div></div>
+<div class="bar" style="grid-template-columns:128px 1fr 190px"><div class="lab">Jun</div><div class="track" style="height:36px"><div class="fill r" style="width:13.6%;animation-delay:0.53s"></div></div><div class="amt" style="font-size:26px;color:var(--red)">+$1,219.20</div></div></div>
+<div class="strip"><div>Best month<b class="bl">March &minus;$8,990.46</b></div>
+<div>Worst month<b class="r">June +$1,219.20</b></div>
+<div>Months debt fell<b class="bl">6 of 11</b></div>
+<div>Net for the year<b class="bl tabular">&minus;$13,923.72</b></div></div>
+</div>
+<div class="srcline">Mint = debt fell &middot; coral = debt rose</div><div class="pnum">08 / 14</div>
+</section>
+<section class="slide" data-slide="9">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>08 &mdash; Apartment HYSA <span>/</span> Move-In August 1</div>
+<h2 data-edit>Projected <em>Balance</em></h2></div>
+<div class="statrow reveal dl1" style="grid-template-columns:repeat(3,1fr)">
+<div class="stat"><div class="k">Balance today (Oct 31)</div><div class="v">$471.98</div><div class="n">Opened May 2026</div></div>
+<div class="stat"><div class="k">Goal target</div><div class="v b">$4,500.00</div><div class="n">Requires $447.56 / month</div></div>
+<div class="stat"><div class="k">Estimated move cost</div><div class="v r">$5,000.00</div><div class="n">August 2027</div></div>
+</div>
+<table class="reveal dl3">
+<tr><th>Scenario</th><th>Per month</th><th>Balance Aug 1, 2027</th><th>Against $4,500 goal</th></tr>
+<tr><td>CSP planned rate</td><td>$50.00</td><td>$940.57</td><td class="r">&minus;$3,559.43</td></tr>
+<tr><td>Last three months, average</td><td>$124.67</td><td>$1,620.84</td><td class="r">&minus;$2,879.16</td></tr>
+<tr><td>October pace</td><td>$203.00</td><td>$2,334.45</td><td class="r">&minus;$2,165.55</td></tr>
+<tr class="tot"><td>Required to hit goal</td><td class="b">$447.56</td><td class="b">$4,500.00</td><td class="b">$0.00</td></tr>
+</table>
+<div class="strip"><div>Contributed since May<b class="tabular">$469.00</b></div>
+<div>Interest earned<b class="bl tabular">$2.98</b></div>
+<div>Withdrawals<b class="bl">None</b></div>
+<div>Months remaining<b>9</b></div></div>
+</div>
+<div class="srcline">Projected at 3.65% APY, compounded monthly from Oct 31 balance</div><div class="pnum">09 / 14</div>
+</section>
+<section class="slide" data-slide="10">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>09 &mdash; 2027 Outlook</div>
+<h2 data-edit>Big Events <em>Ahead</em></h2></div>
+<div class="statrow reveal dl1" style="grid-template-columns:repeat(3,1fr)">
+<div class="stat"><div class="k">Nawmi&rsquo;s cabin trip</div><div class="v">$500</div><div class="n">Vacation fund</div></div>
+<div class="stat"><div class="k">Summer in Washington</div><div class="v">$2,000</div><div class="n">Vacation fund</div></div>
+<div class="stat"><div class="k">Move &mdash; August</div><div class="v r">$5,000</div><div class="n">Apartment fund</div></div>
+</div>
+<table class="reveal dl3">
+<tr><th>Commitment</th><th>Funded from</th><th>Balance today</th><th>Cost</th><th>Shortfall</th></tr>
+<tr><td>Nawmi&rsquo;s cabin trip</td><td class="sm">Vacation HYSA</td><td>$311.58</td><td>$500.00</td><td class="r">&minus;$188.42</td></tr>
+<tr><td>Summer in Washington</td><td class="sm">Vacation HYSA</td><td class="g">shared above</td><td>$2,000.00</td><td class="r">&minus;$2,000.00</td></tr>
+<tr><td>Move &mdash; August</td><td class="sm">Apartment HYSA</td><td>$471.98</td><td>$5,000.00</td><td class="r">&minus;$4,528.02</td></tr>
+<tr class="tot"><td>Total</td><td></td><td>$783.56</td><td>$7,500.00</td><td class="r">&minus;$6,716.44</td></tr>
+</table>
+<div class="strip"><div>Total committed<b class="r tabular">$7,500.00</b></div>
+<div>Saved toward it<b class="tabular">$783.56</b></div>
+<div>Covered<b class="r">10.4%</b></div>
+<div>Needed per month<b class="r tabular">$746.27</b></div></div>
+</div>
+<div class="srcline">Vacation and Apartment HYSA balances as of Oct 31, 2026</div><div class="pnum">10 / 14</div>
+</section>
+<section class="slide" data-slide="11">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>10 &mdash; Conscious Spending Plan <span>/</span> 2026 Actual</div>
+<h2 data-edit>How We <em>Actually</em> Lived</h2></div>
+<div class="csp reveal dl1"><div class="cspRow"><div class="lab">Fixed Costs<small>Target 50&ndash;60%</small></div><div class="meter"><div class="zone" style="left:66.67%;width:13.33%"></div><div class="fill over" style="width:86.67%;animation-delay:0.10s"></div></div><div class="fig tabular">$6,418.80<span>65.0% of take-home</span></div></div><div class="cspRow"><div class="lab">Investments<small>Target 10%</small></div><div class="meter"><div class="zone" style="left:10.67%;width:5.33%"></div><div class="fill ok" style="width:13.33%;animation-delay:0.22s"></div></div><div class="fig tabular">$990.96<span>10.0% of take-home</span></div></div><div class="cspRow"><div class="lab">Savings<small>Target 5&ndash;10%</small></div><div class="meter"><div class="zone" style="left:6.67%;width:6.67%"></div><div class="fill under" style="width:2.67%;animation-delay:0.34s"></div></div><div class="fig tabular">$199.90<span>2.0% of take-home</span></div></div><div class="cspRow"><div class="lab">Guilt-Free<small>Target 20&ndash;35%</small></div><div class="meter"><div class="zone" style="left:26.67%;width:20.00%"></div><div class="fill ok" style="width:33.20%;animation-delay:0.46s"></div></div><div class="fig tabular">$2,456.24<span>24.9% of take-home</span></div></div></div>
+<div class="statrow reveal dl5" style="grid-template-columns:repeat(4,1fr);margin-top:26px">
+<div class="stat"><div class="k">Take-home per month</div><div class="v sm">$9,877.65</div><div class="n">March&ndash;October average</div></div>
+<div class="stat"><div class="k">Total allocated</div><div class="v sm r">101.9%</div><div class="n">$10,065.90 against $9,877.65</div></div>
+<div class="stat"><div class="k">Over on fixed costs</div><div class="v sm r">+5.0 pts</div><div class="n">$494 above the 60% ceiling</div></div>
+<div class="stat"><div class="k">Under on savings</div><div class="v sm r">&minus;3.0 pts</div><div class="n">$294 below the 5% floor</div></div>
+</div>
+<div class="strip reveal dl6"><div>Fixed-cost ceiling (60%)<b class="tabular">$5,926.59</b></div><div>Actual fixed costs<b class="r tabular">$6,418.80</b></div><div>Savings floor (5%)<b class="tabular">$493.88</b></div><div>Actual savings<b class="r tabular">$199.90</b></div></div>
+</div>
+<div class="srcline">Mint band = Ramit Sethi target range &middot; 8 full-coverage months</div><div class="pnum">11 / 14</div>
+</section>
+<section class="slide" data-slide="12">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>10 &mdash; Planned Typical Month <span>/</span> Woody</div>
+<h2 data-edit>$4,949.98 <em>Allocated</em></h2></div>
+<div class="csp reveal dl1"><div class="cspRow"><div class="lab">Fixed Costs<small>Target 50&ndash;60%</small></div><div class="meter"><div class="zone" style="left:66.67%;width:13.33%"></div><div class="fill over" style="width:89.73%;animation-delay:0.10s"></div></div><div class="fig tabular">$3,332.55<span>67.3% of take-home</span></div></div><div class="cspRow"><div class="lab">Investments<small>Target 10%</small></div><div class="meter"><div class="zone" style="left:10.67%;width:5.33%"></div><div class="fill ok" style="width:12.40%;animation-delay:0.22s"></div></div><div class="fig tabular">$460.00<span>9.3% of take-home</span></div></div><div class="cspRow"><div class="lab">Savings<small>Target 5&ndash;10%</small></div><div class="meter"><div class="zone" style="left:6.67%;width:6.67%"></div><div class="fill ok" style="width:26.93%;animation-delay:0.34s"></div></div><div class="fig tabular">$1,000.00<span>20.2% of take-home</span></div></div><div class="cspRow"><div class="lab">Guilt-Free<small>Target 20&ndash;35%</small></div><div class="meter"><div class="zone" style="left:26.67%;width:20.00%"></div><div class="fill under" style="width:4.27%;animation-delay:0.46s"></div></div><div class="fig tabular">$157.00<span>3.2% of take-home</span></div></div></div>
+<div class="split reveal dl5" style="grid-template-columns:1fr 1fr;margin-top:24px">
+<div class="col" style="padding:20px 24px 22px"><table style="margin-top:0">
+<tr><td style="font-size:16px">Car note</td><td style="font-size:19px;padding:7px 0">$760.40</td></tr>
+<tr><td style="font-size:16px">Direct pay &mdash; Discover</td><td style="font-size:19px;padding:7px 0">$880.00</td></tr>
+<tr><td style="font-size:16px">Loan payment, his share</td><td style="font-size:19px;padding:7px 0">$586.75</td></tr>
+<tr><td style="font-size:16px">Student loans</td><td style="font-size:19px;padding:7px 0">$250.00</td></tr>
+<tr><td style="font-size:16px">Food &amp; groceries</td><td style="font-size:19px;padding:7px 0">$250.00</td></tr>
+<tr style="border:none"><td style="font-size:16px">Car insurance</td><td style="font-size:19px;padding:7px 0">$198.40</td></tr></table></div>
+<div class="col" style="padding:20px 24px 22px"><table style="margin-top:0">
+<tr><td style="font-size:16px">Braces</td><td style="font-size:19px;padding:7px 0">$152.00</td></tr>
+<tr><td style="font-size:16px">Subscriptions</td><td style="font-size:19px;padding:7px 0">$75.00</td></tr>
+<tr><td style="font-size:16px">Electronics</td><td style="font-size:19px;padding:7px 0">$75.00</td></tr>
+<tr><td style="font-size:16px">Citi card</td><td style="font-size:19px;padding:7px 0">$65.00</td></tr>
+<tr><td style="font-size:16px">Rajna&rsquo;s Chase card</td><td style="font-size:19px;padding:7px 0">$40.00</td></tr>
+<tr style="border:none"><td style="font-size:16px">Left over</td><td class="b" style="font-size:19px;padding:7px 0">+$157.00</td></tr></table></div>
+</div>
+<div class="strip reveal dl6"><div>Total debt service<b class="r tabular">$1,821.75</b></div><div>Of which temporary<b class="r tabular">$1,466.75</b></div><div>Temporary push ends<b class="">Month 13</b></div><div>Debt service share<b class="r">36.8%</b></div></div>
+</div>
+<div class="srcline">Planned allocation &middot; breaking-the-cycle.html</div><div class="pnum">12 / 14</div>
+</section>
+<section class="slide" data-slide="13">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>10 &mdash; Planned Typical Month <span>/</span> Rajna</div>
+<h2 data-edit>$3,579.43 <em>Allocated</em></h2></div>
+<div class="csp reveal dl1"><div class="cspRow"><div class="lab">Fixed Costs<small>Target 50&ndash;60%</small></div><div class="meter"><div class="zone" style="left:66.67%;width:13.33%"></div><div class="fill ok" style="width:61.47%;animation-delay:0.10s"></div></div><div class="fig tabular">$1,651.00<span>46.1% of take-home</span></div></div><div class="cspRow"><div class="lab">Investments<small>Target 10%</small></div><div class="meter"><div class="zone" style="left:10.67%;width:5.33%"></div><div class="fill under" style="width:1.87%;animation-delay:0.22s"></div></div><div class="fig tabular">$50.00<span>1.4% of take-home</span></div></div><div class="cspRow"><div class="lab">Savings<small>Target 5&ndash;10%</small></div><div class="meter"><div class="zone" style="left:6.67%;width:6.67%"></div><div class="fill ok" style="width:55.87%;animation-delay:0.34s"></div></div><div class="fig tabular">$1,500.00<span>41.9% of take-home</span></div></div><div class="cspRow"><div class="lab">Guilt-Free<small>Target 20&ndash;35%</small></div><div class="meter"><div class="zone" style="left:26.67%;width:20.00%"></div><div class="fill under" style="width:13.07%;animation-delay:0.46s"></div></div><div class="fig tabular">$350.00<span>9.8% of take-home</span></div></div></div>
+<div class="split reveal dl5" style="grid-template-columns:1fr 1fr;margin-top:24px">
+<div class="col" style="padding:20px 24px 22px"><table style="margin-top:0">
+<tr><td style="font-size:16px">Apartment goal</td><td class="b" style="font-size:19px;padding:7px 0">$1,300.00</td></tr>
+<tr><td style="font-size:16px">Ammu</td><td style="font-size:19px;padding:7px 0">$500.00</td></tr>
+<tr><td style="font-size:16px">Taxes payback</td><td style="font-size:19px;padding:7px 0">$306.00</td></tr>
+<tr><td style="font-size:16px">Food &amp; groceries</td><td style="font-size:19px;padding:7px 0">$300.00</td></tr>
+<tr><td style="font-size:16px">Loan payment, her share</td><td style="font-size:19px;padding:7px 0">$300.00</td></tr>
+<tr style="border:none"><td style="font-size:16px">Savings</td><td style="font-size:19px;padding:7px 0">$200.00</td></tr></table></div>
+<div class="col" style="padding:20px 24px 22px"><table style="margin-top:0">
+<tr><td style="font-size:16px">Clothes</td><td style="font-size:19px;padding:7px 0">$200.00</td></tr>
+<tr><td style="font-size:16px">Toiletries</td><td style="font-size:19px;padding:7px 0">$150.00</td></tr>
+<tr><td style="font-size:16px">Outings / gifts</td><td style="font-size:19px;padding:7px 0">$150.00</td></tr>
+<tr><td style="font-size:16px">Subscriptions</td><td style="font-size:19px;padding:7px 0">$65.00</td></tr>
+<tr><td style="font-size:16px">Roth IRA</td><td style="font-size:19px;padding:7px 0">$50.00</td></tr>
+<tr style="border:none"><td style="font-size:16px">Ubers</td><td style="font-size:19px;padding:7px 0">$30.00</td></tr></table></div>
+</div>
+<div class="strip reveal dl6"><div>Apartment goal, share of pay<b class="bl">36.3%</b></div><div>Savings + investments<b class="bl tabular">$1,550.00</b></div><div>Parents (Ammu), share<b class="">14.0%</b></div><div>Debt service share<b class="">8.4%</b></div></div>
+</div>
+<div class="srcline">Planned allocation &middot; breaking-the-cycle.html</div><div class="pnum">13 / 14</div>
+</section>
+<section class="slide" data-slide="14">
+<div class="grid-lines"><i style="left:480px"></i><i style="left:960px"></i><i style="left:1440px"></i><b style="top:360px"></b><b style="top:720px"></b></div>
+<div class="frame flexcol">
+<div class="shead"><div class="kicker" data-edit>2026 <span>/</span> The Whole Year On One Page</div>
+<h2 data-edit>Combined <em>Scorecard</em></h2></div>
+<table class="reveal dl1">
+<tr><th>Measure</th><th>Woody</th><th>Rajna</th><th>Combined</th></tr>
+<tr><td>Gross from work</td><td>$84,896.41</td><td>$31,778.82</td><td>$116,675.23</td></tr>
+<tr><td>Net received</td><td>$64,846.05</td><td>$31,778.82</td><td>$96,624.87</td></tr>
+<tr><td>2025 tax position</td><td class="b">+$246 refunded</td><td class="r">&minus;$5,160 owed</td><td class="r">&minus;$4,914</td></tr>
+<tr><td>Invested, own money</td><td>$8,182.14</td><td>$266.00</td><td>$8,448.14</td></tr>
+<tr><td>Employer match</td><td class="b">$6,512.85</td><td class="g">&mdash;</td><td class="b">$6,512.85</td></tr>
+<tr><td>Investment growth</td><td class="b">$2,769.36</td><td class="g">no statement</td><td class="b">$2,769.36</td></tr>
+<tr><td>Saved into buckets (excl. ring, honeymoon)</td><td>$5,853.60</td><td>$617.30</td><td>$6,470.90</td></tr>
+<tr><td>Pulled back out of savings</td><td class="r">$4,648.60</td><td class="g">&mdash;</td><td class="r">$4,648.60</td></tr>
+<tr class="tot"><td>Savings, net change</td><td>$1,248.35</td><td class="g">no balance</td><td>$1,248.35</td></tr>
+</table>
+<div class="strip"><div>Spending<b class="tabular">$89,574.34</b></div>
+<div>Interest paid on debt<b class="r tabular">$5,435.29</b></div>
+<div>Investments, net change<b class="bl tabular">+$17,406.60</b></div>
+<div>Debt outstanding<b class="r tabular">$47,387</b></div></div>
+</div>
+<div class="srcline">January 1 &ndash; November 27, 2026 &middot; reconciled to source statements</div><div class="pnum">14 / 14</div>
+</section>
+</div><!-- /.deck-stage -->
+</div><!-- /.deck-viewport -->
+<div class="deck-controls">
+  <button id="prev">&larr; Prev</button>
+  <span id="counter">01 / 14</span>
+  <button id="next">Next &rarr;</button>
+</div>
+
+<script>
+/* === SlidePresentation: fixed-stage scaling + navigation === */
+class SlidePresentation {
+  constructor(){
+    this.stage   = document.getElementById('stage');
+    this.slides  = Array.from(document.querySelectorAll('.slide'));
+    this.counter = document.getElementById('counter');
+    this.index   = 0;
+    this.scale();
+    addEventListener('resize', () => this.scale());
+    this.bind();
+    this.show(0);
+  }
+  /* Scale the whole 1920x1080 stage uniformly; letterbox, never reflow. */
+  scale(){
+    const k = Math.min(innerWidth / 1920, innerHeight / 1080);
+    const x = (innerWidth  - 1920 * k) / 2;
+    const y = (innerHeight - 1080 * k) / 2;
+    this.stage.style.transform = `translate(${x}px, ${y}px) scale(${k})`;
+  }
+  show(i){
+    this.index = Math.max(0, Math.min(i, this.slides.length - 1));
+    this.slides.forEach((s, n) => s.classList.toggle('active', n === this.index));
+    /* restart reveal animations on the slide being shown */
+    const cur = this.slides[this.index];
+    cur.querySelectorAll('.reveal, .fill').forEach(el => {
+      const a = el.style.animation;
+      el.style.animation = 'none'; void el.offsetHeight; el.style.animation = a || '';
+    });
+    this.counter.textContent =
+      String(this.index + 1).padStart(2,'0') + ' / ' + String(this.slides.length).padStart(2,'0');
+  }
+  nextSlide(){ this.show(this.index + 1); }
+  prevSlide(){ this.show(this.index - 1); }
+  bind(){
+    document.getElementById('next').addEventListener('click', () => this.nextSlide());
+    document.getElementById('prev').addEventListener('click', () => this.prevSlide());
+    addEventListener('keydown', e => {
+      if (e.target.getAttribute && e.target.getAttribute('contenteditable')) return;
+      if (['ArrowRight','ArrowDown',' ','PageDown'].includes(e.key)){ e.preventDefault(); this.nextSlide(); }
+      if (['ArrowLeft','ArrowUp','PageUp'].includes(e.key)){ e.preventDefault(); this.prevSlide(); }
+      if (e.key === 'Home') this.show(0);
+      if (e.key === 'End')  this.show(this.slides.length - 1);
+    });
+    /* touch / swipe */
+    let x0 = null;
+    addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, {passive:true});
+    addEventListener('touchend', e => {
+      if (x0 === null) return;
+      const dx = e.changedTouches[0].clientX - x0;
+      if (Math.abs(dx) > 55) dx < 0 ? this.nextSlide() : this.prevSlide();
+      x0 = null;
+    }, {passive:true});
+    /* wheel, throttled */
+    let lock = false;
+    addEventListener('wheel', e => {
+      if (lock) return;
+      if (Math.abs(e.deltaY) < 24) return;
+      lock = true; setTimeout(() => lock = false, 520);
+      e.deltaY > 0 ? this.nextSlide() : this.prevSlide();
+    }, {passive:true});
+  }
+}
+
+/* === Inline editing (JS-driven hover; never the CSS ~ sibling trick) === */
+class InlineEditor {
+  constructor(){
+    this.isActive = false;
+    this.btn = document.getElementById('editToggle');
+    this.restore();
+  }
+  toggleEditMode(){
+    this.isActive = !this.isActive;
+    document.body.classList.toggle('editing', this.isActive);
+    this.btn.classList.toggle('active', this.isActive);
+    document.querySelectorAll('[data-edit]').forEach(el => {
+      el.setAttribute('contenteditable', this.isActive ? 'true' : 'false');
+      if (this.isActive) el.addEventListener('blur', () => this.save(), {once:true});
+    });
+    if (!this.isActive) this.save();
+  }
+  save(){
+    const d = {};
+    document.querySelectorAll('[data-edit]').forEach((el,i) => d['e'+i] = el.innerHTML);
+    try { localStorage.setItem('review2026', JSON.stringify(d)); } catch(e){}
+  }
+  restore(){
+    let d; try { d = JSON.parse(localStorage.getItem('review2026') || 'null'); } catch(e){ return; }
+    if (!d) return;
+    document.querySelectorAll('[data-edit]').forEach((el,i) => {
+      if (d['e'+i] !== undefined) el.innerHTML = d['e'+i];
+    });
+  }
+}
+
+const deck   = new SlidePresentation();
+const editor = new InlineEditor();
+
+/* three ways in: button click, hotzone hover (400ms grace), hotzone click, E key */
+const hotzone = document.querySelector('.edit-hotzone');
+const editToggle = document.getElementById('editToggle');
+let hideTimeout = null;
+editToggle.addEventListener('click', () => editor.toggleEditMode());
+hotzone.addEventListener('click', () => editor.toggleEditMode());
+hotzone.addEventListener('mouseenter', () => { clearTimeout(hideTimeout); editToggle.classList.add('show'); });
+hotzone.addEventListener('mouseleave', () => {
+  hideTimeout = setTimeout(() => { if (!editor.isActive) editToggle.classList.remove('show'); }, 400);
+});
+editToggle.addEventListener('mouseenter', () => clearTimeout(hideTimeout));
+editToggle.addEventListener('mouseleave', () => {
+  hideTimeout = setTimeout(() => { if (!editor.isActive) editToggle.classList.remove('show'); }, 400);
+});
+addEventListener('keydown', e => {
+  if ((e.key === 'e' || e.key === 'E') && !e.target.getAttribute('contenteditable')) editor.toggleEditMode();
+  if (e.key === 's' && (e.metaKey || e.ctrlKey) && editor.isActive){ e.preventDefault(); editor.save(); }
+});
+</script>
+</body>
+</html>

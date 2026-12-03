@@ -51,7 +51,13 @@ export function totals(transactions = []) {
 }
 
 // Categories that are money moving *within* the household's own pots, not spending.
-const NON_SPEND = new Set(["Savings", "Investments", "Credit Card Payment", "Loan Payment", "Transfer"]);
+// Exported so a consumer needing the same exclusion on the DEPOSIT side (a
+// transfer's or a card/loan payment's mirror-side landing on another account)
+// can reuse this identity instead of re-deriving it — `incomeVsExpense`'s own
+// `income` breakdown deliberately does NOT apply this exclusion itself (every
+// deposit counts, so it reconciles to `summary().income` to the cent, per
+// `check:reports`), so a caller wanting "real income only" filters it here.
+export const NON_SPEND = new Set(["Savings", "Investments", "Credit Card Payment", "Loan Payment", "Transfer"]);
 
 /**
  * Roll up income / outflow / where-it-went across a set of transactions,
@@ -90,6 +96,64 @@ export function monthlySpend(transactions = []) {
     m.set(key, round2((m.get(key) || 0) + wd));
   }
   return [...m.entries()].sort((a, b) => cmp(a[0], b[0])).map(([month, amount]) => ({ month, amount }));
+}
+
+/**
+ * Spend grouped by category (`description`), windowed, sorted descending by
+ * amount. Same NON_SPEND exclusion as monthlySpend/summary's `spend`, so the
+ * sum of every row here equals `summary(transactions, {from,to}).spend` to
+ * the cent (`check:reports` asserts this) — Reports' "by category" view is
+ * just this total broken out, not a second definition of spend.
+ */
+export function byCategory(transactions = [], { from, to } = {}) {
+  const rows = live(transactions).filter((t) => (!from || t.txn_date >= from) && (!to || t.txn_date <= to));
+  const m = new Map();
+  for (const t of rows) {
+    const wd = Number(t.withdrawal) || 0;
+    if (wd <= 0 || NON_SPEND.has(t.description)) continue;
+    const key = t.description || "Uncategorized";
+    m.set(key, round2((m.get(key) || 0) + wd));
+  }
+  const total = sum([...m.values()]);
+  return [...m.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([category, amount]) => ({ category, amount, pct: total ? round2((amount / total) * 100) : 0 }));
+}
+
+/** Same spend definition as byCategory, grouped by `source` (merchant) instead. */
+export function byMerchant(transactions = [], { from, to } = {}) {
+  const rows = live(transactions).filter((t) => (!from || t.txn_date >= from) && (!to || t.txn_date <= to));
+  const m = new Map();
+  for (const t of rows) {
+    const wd = Number(t.withdrawal) || 0;
+    if (wd <= 0 || NON_SPEND.has(t.description)) continue;
+    const key = t.source || "Unknown";
+    m.set(key, round2((m.get(key) || 0) + wd));
+  }
+  const total = sum([...m.values()]);
+  return [...m.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([merchant, amount]) => ({ merchant, amount, pct: total ? round2((amount / total) * 100) : 0 }));
+}
+
+/**
+ * The Cash Flow report's data: income broken out by category (deposit side),
+ * `summary()`'s own totals, and the same spend-by-category breakdown as
+ * `byCategory` — enough for a three-column flow (income sources → net income
+ * → spend categories) without inventing a "group" concept this app's ledger
+ * doesn't have (categories here are flat, unlike Monarch's grouped ones).
+ */
+export function incomeVsExpense(transactions = [], { from, to } = {}) {
+  const rows = live(transactions).filter((t) => (!from || t.txn_date >= from) && (!to || t.txn_date <= to));
+  const m = new Map();
+  for (const t of rows) {
+    const dep = Number(t.deposit) || 0;
+    if (dep <= 0) continue;
+    const key = t.description || "Uncategorized";
+    m.set(key, round2((m.get(key) || 0) + dep));
+  }
+  const income = [...m.entries()].sort((a, b) => b[1] - a[1]).map(([category, amount]) => ({ category, amount }));
+  return { income, totals: summary(rows), expense: byCategory(rows) };
 }
 
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);

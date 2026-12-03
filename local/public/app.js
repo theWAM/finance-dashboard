@@ -2,7 +2,13 @@ import { payAnchor as timeframeAnchor, DEFAULT_PRESET, PRESETS } from "/shared/t
 import { mountTimeframe } from "./timeframe-ui.js";
 import { formatStamp, lastUpdated } from "/shared/stamp.js";
 import { mountPlanNav } from "./nav-plan.js";
-import { askPair, loadTransferIndex, mirrorPlan, newTransferId, pairBadge, signed } from "./pairing.js";
+import {
+  askPair, loadTransferIndex, mirrorPlan, mirrorPlanFromCard, newTransferId, pairBadge, signed,
+  askMirrorForNew, askMirrorForNewFromCard, askPropagateField, askDeletePairGroup,
+} from "./pairing.js";
+import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError, guessAccount } from "/shared/statement-import.js";
+import { supersedeProjections } from "/shared/recurring.js";
+import { RULE_KIND, applyRules } from "/shared/card-rules.js";
 
 mountPlanNav(document.querySelector(".nav"), { view: null });
 
@@ -36,6 +42,9 @@ const byDate = (a, b) =>
   (dayRank(a) - dayRank(b)) ||
   cmp(a.created_at || "", b.created_at || "");
 
+// sessionStorage key accounts.js's "Create & upload statement" writes to —
+// see the `?upload=1` handling in init() below.
+const PENDING_IMPORT_KEY = "fd-pending-import";
 const TODAY = new Date().toISOString().slice(0, 10);
 const params = new URLSearchParams(location.search);
 // A repeatable (?source=a&source=b) or comma-separated (?source=a,b) param,
@@ -131,6 +140,10 @@ function renderUserChip() {
   chip.hidden = false;
 }
 
+function closeWho() {
+  $("#who").hidden = true;
+}
+
 function showWho() {
   const box = $("#whoOptions");
   box.innerHTML = "";
@@ -138,7 +151,8 @@ function showWho() {
     const btn = document.createElement("button");
     btn.className = "who-card";
     btn.innerHTML = `${avatarMarkup(p, "who-photo")}<span class="name">${p.name}</span>`;
-    btn.onclick = () => selectUser(p.id);
+    // Already-active profile: just close, no need to re-select or reload.
+    btn.onclick = () => (p.id === state.currentUser ? closeWho() : selectUser(p.id));
     box.appendChild(btn);
   }
   $("#who").hidden = false;
@@ -151,7 +165,7 @@ async function selectUser(id) {
   // The theme belongs to the person, and this switch doesn't reload — tell the
   // settings panel so it can re-resolve for the newly selected profile.
   window.dispatchEvent(new CustomEvent("userchange", { detail: { id } }));
-  $("#who").hidden = true;
+  closeWho();
   renderUserChip();
   state.accountId = null; // re-default to the newly selected person's account
   await loadAccounts();
@@ -162,25 +176,35 @@ async function selectUser(id) {
 
 const isCard = () => state.account?.type === "credit_card";
 
+// Phase 17 / T52 — "All accounts" is a sentinel accountId, never a real one
+// (real ids are never written as "__all__"), so every existing accountId
+// comparison elsewhere in this file is unaffected by its existence.
+const ALL_ACCOUNTS = "__all__";
+const isAllAccounts = () => state.accountId === ALL_ACCOUNTS;
+const isCardType = (type) => type === "credit_card"; // same rule as isCard(), per-row
+
 // Grouping + ordering for the account <optgroup>s — checking first (the
 // common case), then cards, then anything else, each alphabetized within.
 const ACCOUNT_GROUP_LABELS = { checking: "Checking", credit_card: "Credit Cards", savings: "Savings", investment: "Investments", loan: "Loans" };
 const ACCOUNT_GROUP_ORDER = ["checking", "credit_card", "savings", "investment", "loan"];
 
-async function loadAccounts() {
-  const { accounts } = await api("/api/accounts");
-  // Personal scope: show the current person's accounts plus shared ones.
-  const visible = state.currentUser
-    ? accounts.filter((a) => a.owner === state.currentUser || a.owner === "shared")
-    : accounts;
-  state.accounts = visible;
-
-  const sel = $("#account");
+// Fill a <select> with the same checking-first, grouped-by-type optgroups the
+// account picker uses — also what the uploader's account-override dropdown
+// shows, so overriding a guess picks from the same universe switching the
+// Ledger's own account does.
+// `withAll`: Phase 17 / T52 — only the main `#account` picker offers "All
+// accounts"; the import modal's account picker (a second caller of this
+// function) must always resolve to one real account to import into.
+function renderAccountOptions(sel, accounts, selectedId, { withAll = false } = {}) {
   sel.innerHTML = "";
-  // A flat list stops being scannable once card accounts join checking (up to
-  // ~5 cards per person) — group by type, checking first.
+  if (withAll && accounts.length > 1) {
+    const opt = document.createElement("option");
+    opt.value = ALL_ACCOUNTS;
+    opt.textContent = "All accounts";
+    sel.appendChild(opt);
+  }
   const groups = new Map();
-  for (const a of visible) {
+  for (const a of accounts) {
     const key = a.type || "checking";
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(a);
@@ -195,24 +219,39 @@ async function loadAccounts() {
     for (const a of groups.get(key)) {
       const opt = document.createElement("option");
       opt.value = a.id;
-      // Debt displays positive everywhere outside the stored balance itself.
-      const bal = key === "credit_card" ? -a.balance : a.balance;
-      opt.textContent = `${a.name} — ${fmt(bal)}`;
+      opt.textContent = a.name;
       og.appendChild(opt);
     }
     sel.appendChild(og);
   }
-  if (!state.accountId || !visible.some((a) => a.id === state.accountId)) {
-    // Prefer the current person's checking account, then their busiest account,
-    // then the busiest visible account overall.
-    const mine = visible.filter((a) => a.owner === state.currentUser);
-    const pref =
-      mine.find((a) => a.type === "checking") ||
-      [...mine].sort((a, b) => (b.txn_count || 0) - (a.txn_count || 0))[0] ||
-      [...visible].sort((a, b) => (b.txn_count || 0) - (a.txn_count || 0))[0];
-    state.accountId = pref?.id ?? null;
+  sel.value = selectedId ?? "";
+}
+
+// The uploader's fallback when a file's own evidence can't tell which account
+// it belongs to: the same "which account does this person mean by default"
+// preference loadAccounts() uses to pick what the page opens to.
+function preferredAccountId(accounts, owner) {
+  const mine = accounts.filter((a) => a.owner === owner);
+  const pref =
+    mine.find((a) => a.type === "checking") ||
+    [...mine].sort((a, b) => (b.txn_count || 0) - (a.txn_count || 0))[0] ||
+    [...accounts].sort((a, b) => (b.txn_count || 0) - (a.txn_count || 0))[0];
+  return pref?.id ?? null;
+}
+
+async function loadAccounts() {
+  const { accounts } = await api("/api/accounts");
+  // Personal scope: show the current person's accounts plus shared ones.
+  const visible = state.currentUser
+    ? accounts.filter((a) => a.owner === state.currentUser || a.owner === "shared")
+    : accounts;
+  state.accounts = visible;
+
+  if (!state.accountId || (!isAllAccounts() && !visible.some((a) => a.id === state.accountId))) {
+    state.accountId = preferredAccountId(visible, state.currentUser);
   }
-  sel.value = state.accountId ?? "";
+  renderAccountOptions($("#account"), visible, state.accountId, { withAll: true });
+  $("#uploadBtn").disabled = visible.length === 0 || isAllAccounts();
 }
 
 // --- ledger data + staging -------------------------------------------------
@@ -230,6 +269,22 @@ function clearPending() {
 
 async function loadLedger() {
   $("#dailyCheck").hidden = true; // stale projection from whatever account was open before
+
+  // Phase 17 / T52 — "All accounts" is a completely separate, read-only
+  // path: it never touches state.rows/state.account/the staged-edit maps,
+  // so the single-account branch below (and everything rowEl()/render()/
+  // applyPending() do with that state) is reached only when it always was.
+  // (loadAccounts() sets this too, on person-switch — this also covers the
+  // more common case of switching accounts without switching person.)
+  $("#uploadBtn").disabled = isAllAccounts() || state.accounts.length === 0;
+  $("#singleAccountView").hidden = isAllAccounts();
+  $("#allAccountsView").hidden = !isAllAccounts();
+  if (isAllAccounts()) {
+    clearPending(); // don't carry stale staged edits from whatever account was open before
+    await loadAllAccounts();
+    return;
+  }
+
   if (!state.accountId) { state.rows = []; state.account = null; clearPending(); resetFilter(); buildFilters(); render(); return; }
   const [{ account, transactions }, transfers] = await Promise.all([
     api(`/api/transactions?account_id=${encodeURIComponent(state.accountId)}`),
@@ -243,6 +298,100 @@ async function loadLedger() {
   buildFilters();         // rebuild category/source checkboxes for this account
   render();
 }
+
+// --- "All accounts" (Phase 17 / T52) — read-only, separate from everything
+// above. Fetches every visible account's own ledger (each already carries
+// its own correct running_balance from the server's per-account branch — no
+// single running balance is invented across accounts, same reasoning the
+// server comment above `GET /api/transactions` already states), tags each
+// row with where it came from, and merges by date. ----------------------
+
+let aaRows = []; // merged rows across every visible account, oldest → newest
+
+async function loadAllAccounts() {
+  $("#openingValue").textContent = "—";
+  $("#totIn").textContent = "—";
+  $("#totOut").textContent = "—";
+  const balEl = $("#balance");
+  balEl.textContent = "—";
+  balEl.classList.remove("neg");
+  balEl.title = "Pick one account to see its balance";
+
+  const results = await Promise.all(
+    state.accounts.map((a) => api(`/api/transactions?account_id=${encodeURIComponent(a.id)}`))
+  );
+  aaRows = [];
+  for (const { account, transactions } of results) {
+    for (const t of transactions) aaRows.push({ ...t, _accountName: account.name, _accountType: account.type });
+  }
+  aaRows.sort((a, b) => (a.txn_date < b.txn_date ? -1 : a.txn_date > b.txn_date ? 1 : (a.created_at || "").localeCompare(b.created_at || "")));
+
+  const cats = [...new Set(aaRows.map((r) => r.description).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const catSel = $("#aaCategory");
+  const prevCat = catSel.value;
+  catSel.innerHTML = `<option value="">All categories</option>` + cats.map((c) => `<option${c === prevCat ? " selected" : ""}>${escAA(c)}</option>`).join("");
+
+  renderAllAccounts();
+}
+
+const escAA = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function renderAllAccounts() {
+  const category = $("#aaCategory").value;
+  const q = $("#aaSearch").value.trim().toLowerCase();
+  const { from, to } = state.filter;
+  const rows = aaRows.filter((r) => {
+    if (from && r.txn_date < from) return false;
+    if (to && r.txn_date > to) return false;
+    if (category && r.description !== category) return false;
+    if (q) {
+      const hay = `${r.source || ""} ${r.description || ""} ${r.note || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const tbody = $("#aaRows");
+  $("#aaEmpty").hidden = rows.length > 0;
+  tbody.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const r of rows) {
+    const dep = Number(r.deposit) || 0, wd = Number(r.withdrawal) || 0;
+    const card = isCardType(r._accountType);
+    const amt = dep > 0 ? dep : -wd; // signed, before the per-type flip
+    const shownAmt = card ? -amt : amt;
+    const bal = card ? round2(-r.running_balance) : r.running_balance;
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${escAA(r.txn_date)}</td>
+      <td class="aa-acct">${escAA(r._accountName)}</td>
+      <td>${escAA(r.description)}</td>
+      <td>${escAA(r.source)}</td>
+      <td class="aa-amt ${shownAmt < 0 ? "neg" : "pos"}" style="text-align:right">${fmt(shownAmt)}</td>
+      <td style="text-align:right">${fmt(bal)}</td>`;
+    frag.appendChild(tr);
+  }
+  tbody.appendChild(frag);
+
+  // Summary strip — same shape as the Accounts/Transactions-style sidebar
+  // elsewhere in this phase, computed over the FILTERED set.
+  const n = rows.length;
+  const amounts = rows.map((r) => (Number(r.deposit) || 0) - (Number(r.withdrawal) || 0));
+  const income = rows.reduce((a, r) => a + (Number(r.deposit) || 0), 0);
+  const spend = rows.reduce((a, r) => a + (Number(r.withdrawal) || 0), 0);
+  const largest = n ? Math.max(...amounts.map(Math.abs)) : 0;
+  const dates = rows.map((r) => r.txn_date).sort();
+  $("#aaStatCount").textContent = String(n);
+  $("#aaStatLargest").textContent = n ? fmt(largest) : "—";
+  $("#aaStatAvg").textContent = n ? fmt((income + spend) / n) : "—";
+  $("#aaStatIncome").textContent = fmt(income);
+  $("#aaStatSpend").textContent = fmt(spend);
+  $("#aaStatFirst").textContent = dates[0] || "—";
+  $("#aaStatLast").textContent = dates[dates.length - 1] || "—";
+}
+
+$("#aaCategory").addEventListener("change", renderAllAccounts);
+$("#aaSearch").addEventListener("input", renderAllAccounts);
 
 // --- filtering (date window → category → source) ---------------------------
 
@@ -274,7 +423,14 @@ const payAnchor = () => timeframeAnchor(state.rows, {
 // and behaves exactly as it did when all of it lived in this file.
 const tf = mountTimeframe($("#timeframe"), {
   context: () => payAnchor(),
-  onChange: ({ from, to }) => { state.filter.from = from; state.filter.to = to; render(); },
+  // The chip/panel are page-level (mounted once, outside #singleAccountView),
+  // so they stay visible in All-accounts mode too — route the date window to
+  // whichever view is live rather than leaving it wired only to render() and
+  // silently inert while #allAccountsView is showing.
+  onChange: ({ from, to }) => {
+    state.filter.from = from; state.filter.to = to;
+    if (isAllAccounts()) renderAllAccounts(); else render();
+  },
   summaryExtra: () => {
     const n = state.filter.categories.size + state.filter.sources.size;
     return n ? `${n} filter${n === 1 ? "" : "s"}` : "";
@@ -840,7 +996,7 @@ function rowPairBadge(row) {
     const el = document.createElement("span");
     el.className = "pair-badge paired staged";
     el.textContent = "↔";
-    el.title = `Will be paired with a new row on ${row._mirror.cardName} when you Save.`;
+    el.title = `Will be paired with a new row on ${row._mirror.toAccountName} when you Save.`;
     return el;
   }
   const el = pairBadge(row, { account: state.account, index: state.transfers, accountById: accountById() });
@@ -925,106 +1081,34 @@ function advanceEdit(id, field, dir) {
 // writes. The one rule they all enforce: declining leaves a VISIBLY UNPAIRED
 // row — never a pair whose two halves disagree.
 
-const PAIR_FIELDS = new Set(["txn_date", "deposit", "withdrawal", "amount"]);
-const groupFor = (row) => (row?.transfer_id ? state.transfers.groups[row.transfer_id] : null);
-const peerLines = (group, selfId) => (group?.rows || [])
-  .filter((r) => r.id !== selfId)
-  .map((r) => `<li>${r.account_name} · ${r.txn_date} · ${fmt(r.deposit - r.withdrawal)}</li>`).join("");
+// The three questions themselves (mirror a new row / propagate an edit /
+// delete both ends) live in pairing.js now, shared with This Paycheck — see
+// its own header. What stays here is wiring them to THIS page's state: which
+// account is in view, and where the staged answer goes.
 
-/** Offer to mirror a brand-new payment onto the card its `source` names. */
-async function askMirrorForNew(draft) {
-  if (state.transfers.readOnly) return null; // published view: read-only, no offers
-  const plan = mirrorPlan(draft, { account: state.account, accounts: state.accounts });
-  if (plan.ok) {
-    const amt = Math.abs(signed({ deposit: Number(draft.deposit) || 0, withdrawal: Number(draft.withdrawal) || 0 }));
-    const choice = await askPair({
-      title: `Mirror this onto ${plan.card.name}?`,
-      body: `<b>${fmt(amt)}</b> on ${draft.txn_date} leaves ${state.account.name} toward <b>${plan.card.name}</b>.`
-        + ` A payment has two ends, and the other one belongs on the card.`
-        + `<br><span class="pair-note">Both rows save together under one transfer id, or neither saves.</span>`,
-      options: [
-        { value: "mirror", label: `Add both rows`, hint: `${state.account.name} −${fmt(amt)} and ${plan.card.name} +${fmt(amt)}`, primary: true },
-        { value: "solo", label: "Add this row only", hint: "The card side stays missing, and the row is flagged ⚠ unpaired" },
-        { value: "cancel", label: "Cancel", cancel: true },
-      ],
-    });
-    if (choice === "cancel") return "cancel";
-    return choice === "mirror" ? { cardId: plan.card.id, cardName: plan.card.name } : null;
-  }
-  // A card DOES claim this source but its reconciliation forbids a row here.
-  // Worth a sentence: silently not offering looks identical to not noticing.
-  if (plan.card) {
-    const choice = await askPair({
-      title: `Can't mirror onto ${plan.card.name}`,
-      body: `${plan.why}.<br><span class="pair-note">Adding the row here is fine — it just won't get a card-side twin, so it will show as ⚠ unpaired.</span>`,
-      options: [
-        { value: "solo", label: "Add this row only", primary: true },
-        { value: "cancel", label: "Cancel", cancel: true },
-      ],
-    });
-    return choice === "cancel" ? "cancel" : null;
-  }
-  return null;
+/** Offer to mirror a brand-new payment. Works from either side of a movement:
+ * a checking row names its card via `source`; a card row needs the person to
+ * pick which checking account it left. */
+async function askMirrorForNewForView(draft) {
+  const opts = { account: state.account, accounts: state.accounts, readOnly: state.transfers.readOnly };
+  return state.account?.type === "credit_card" ? askMirrorForNewFromCard(draft, opts) : askMirrorForNew(draft, opts);
 }
 
-/**
- * An edit landed on a field that both ends of a movement share. Propagate it,
- * or break the link — those are the only two sound answers, and the second is
- * why declining is safe.
- */
 async function askPropagate(id, field) {
-  if (state.transfers.readOnly) return;
-  if (!PAIR_FIELDS.has(field)) return;
   if (state.propagate.has(id) || state.unlink.has(id)) return; // asked already
   const row = state.rows.find((r) => r.id === id);
-  const group = groupFor(row);
-  if (!group || group.rows.length < 2) return;
-
-  const amountChanged = field !== "txn_date";
-  const split = group.rows.length > 2;
   const merged = { ...row, ...(state.edits.get(id) || {}) };
-  const now = Math.abs(signed({ deposit: Number(merged.deposit) || 0, withdrawal: Number(merged.withdrawal) || 0 }));
-  const was = Math.abs(signed(row));
-
-  const body = `This row is one end of a transfer:<ul class="pair-peers">${peerLines(group, id)}</ul>`
-    + (amountChanged ? `Amount ${fmt(was)} → <b>${fmt(now)}</b>.` : `Date ${row.txn_date} → <b>${merged.txn_date}</b>.`)
-    + (split && amountChanged
-      ? `<br><span class="pair-note">This is a 1:${group.rows.length - 1} split — one payment that arrived as several rows — so a new total can't be divided across them without guessing. Change them individually.</span>`
-      : `<br><span class="pair-note">Leaving only one end changed would make the pair reconcile to nothing, so the other option breaks the link instead.</span>`);
-
-  const options = [];
-  if (!(split && amountChanged)) {
-    options.push({ value: "both", label: "Update both ends", hint: "Keeps the transfer balanced", primary: true });
-  }
-  options.push({ value: "unlink", label: "Change only this row", hint: "Breaks the link; both rows show as ⚠ unpaired" });
-  options.push({ value: "cancel", label: "Undo my edit", cancel: true });
-
-  const choice = await askPair({ title: "This payment is paired", body, options });
+  const choice = await askPropagateField({ row, merged, field, index: state.transfers, readOnly: state.transfers.readOnly });
   if (choice === "both") state.propagate.add(id);
   else if (choice === "unlink") state.unlink.add(id);
-  else {
-    // Undo: drop the staged edit entirely and re-read from the server copy.
-    state.edits.delete(id);
-  }
+  else if (choice === "cancel") state.edits.delete(id); // Undo: drop the staged edit, re-read from the server copy.
   render();
 }
 
 /** Deleting one end of a movement: take both, or leave the survivor unpaired. */
 async function askDeletePair(id) {
-  if (state.transfers.readOnly) return true;
   const row = state.rows.find((r) => r.id === id);
-  const group = groupFor(row);
-  if (!group || group.rows.length < 2) return true;
-  const choice = await askPair({
-    title: "Delete both ends?",
-    body: `This row is one end of a transfer:<ul class="pair-peers">${peerLines(group, id)}</ul>`
-      + `<span class="pair-note">Deleting one end alone leaves the other as money with no counterpart, so it gets unlinked and flagged ⚠ rather than left in a one-sided pair.</span>`,
-    options: [
-      { value: "both", label: "Delete the whole transfer", hint: `${group.rows.length} rows across ${new Set(group.rows.map((r) => r.account_id)).size} accounts`, primary: true },
-      { value: "one", label: "Delete only this row", hint: "The other end survives, unlinked and flagged" },
-      { value: "cancel", label: "Cancel", cancel: true },
-    ],
-  });
+  const choice = await askDeletePairGroup({ row, index: state.transfers, readOnly: state.transfers.readOnly });
   if (choice === "cancel") return false;
   if (choice === "both") state.delPairs.add(id);
   return true;
@@ -1105,13 +1189,13 @@ async function stageAdd() {
   if (!addDraft.txn_date) return toast("Date is required");
   if (!addDraft.deposit && !addDraft.withdrawal) return toast("Enter a deposit or withdrawal");
   const draft = { _tempId: "new-" + (++tempCounter), created_at: new Date().toISOString(), ...addDraft };
-  const mirror = await askMirrorForNew(draft);
+  const mirror = await askMirrorForNewForView(draft);
   if (mirror === "cancel") return;          // the draft stays in the add row
   if (mirror) draft._mirror = mirror;
   state.news.push(draft);
   addDraft = freshDraft();
   render();
-  toast(mirror ? `Row + card-side mirror added (unsaved)` : "Row added (unsaved)");
+  toast(mirror ? `Row + mirror on ${mirror.toAccountName} added (unsaved)` : "Row added (unsaved)");
 }
 
 // --- save / discard --------------------------------------------------------
@@ -1133,7 +1217,7 @@ function renderControls() {
   const mirrors = state.news.filter((x) => x._mirror);
   const bits = [];
   if (mirrors.length) {
-    const where = [...new Set(mirrors.map((m) => m._mirror.cardName))].join(", ");
+    const where = [...new Set(mirrors.map((m) => m._mirror.toAccountName))].join(", ");
     bits.push(`${mirrors.length} mirrored row${mirrors.length === 1 ? "" : "s"} on ${where}`);
   }
   if (state.propagate.size) bits.push(`${state.propagate.size} paired edit${state.propagate.size === 1 ? "" : "s"} will update both ends`);
@@ -1158,12 +1242,14 @@ async function applyPending() {
         continue;
       }
       // One call, one SQLite transaction: both ends land or neither does. A
-      // sequential POST + POST can leave the card side missing if the second
-      // call fails, which is a payment that came out of checking and arrived
-      // nowhere — exactly the state T37 assertion #3 exists to catch.
+      // sequential POST + POST can leave the other side missing if the second
+      // call fails, which is a payment that came out of one account and
+      // arrived nowhere — exactly the state T37 assertion #3 exists to catch.
       const transferId = newTransferId();
-      const plan = mirrorPlan({ ...parent }, { account: state.account, accounts: state.accounts, transferId });
-      if (!plan.ok) throw new Error(`can't mirror onto ${nr._mirror.cardName}: ${plan.why}`);
+      const plan = state.account?.type === "credit_card"
+        ? mirrorPlanFromCard({ ...parent }, { account: state.account, accounts: state.accounts, toAccountId: nr._mirror.toAccountId, transferId })
+        : mirrorPlan({ ...parent }, { account: state.account, accounts: state.accounts, transferId });
+      if (!plan.ok) throw new Error(`can't mirror onto ${nr._mirror.toAccountName}: ${plan.why}`);
       await api("/api/transfers", { method: "POST", body: { transfer_id: transferId, creates: [parent, plan.draft] } });
     }
     for (const [id, fields] of state.edits) {
@@ -1219,6 +1305,327 @@ function discardPending() {
   toast("Changes discarded");
 }
 
+// --- statement upload + review modal ----------------------------------------
+//
+// One button for every account type — the old split (a checking-only uploader
+// here, a card-only one on This Paycheck's Credit subtab) made you pick the
+// right page before you'd even picked the file. Now the file picks the
+// account: `guessAccount` reads the statement's header (never the filename —
+// see its own comment) to find the issuer, narrows to the household accounts
+// of the matching type, and uses the filename only to break a tie between two
+// accounts of the SAME type (this household has two Chase cards). A checking
+// export carries no issuer metadata at all, so that case — and any genuine
+// tie the filename doesn't resolve — falls back to the current person's main
+// checking account, shown as a guess you can override before anything is
+// parsed for real.
+//
+// The no-leak guarantee (decision #27) is unchanged: the file is read with
+// FileReader and parsed in shared/statement-import.js, in this tab, and only
+// already-parsed rows ever leave the browser (POSTed to
+// /api/transactions/bulk). The File object is never stored, the input is
+// cleared the instant it's read, and the raw text otherwise only lives in
+// `importState` so switching the account dropdown can re-parse it without
+// asking for the file again.
+//
+// The saved merchant rules (`card_rule` — shared/card-rules.js) are applied
+// here too, the same rules This Paycheck's Credit subtab edits, so "ACH
+// Withdrawal Wells Fargo Bank NA" resolves to "Car Note" on a checking import
+// exactly the way it would on a card one. The Ledger still has no
+// rules-EDITING surface — rules are authored on the Credit subtab — so a
+// merchant with no rule just keeps the adapter's own classify() guess,
+// correctable per row before anything is written, same as always.
+//
+// A row a rule renamed is also the one case `diffAgainstLedger` will flag as
+// a NEAR-duplicate: the same resolved name and amount sitting a few days from
+// an existing row that's never going to share a fingerprint (hand-entered, or
+// entered before this household had a rule for it). That is surfaced in
+// `#impNearDup` and needs a decision per row — overwrite the existing row,
+// add this one as a genuine second occurrence, or skip it — before Import is
+// enabled, rather than silently picking one (#58).
+
+const signedAmount = (r) => round2((Number(r.withdrawal) || 0) - (Number(r.deposit) || 0));
+
+let importState = null;
+
+// Shared by the real file-input picker and the Accounts page's "Create &
+// upload statement" deep link (which hands over text it already read, since
+// a brand-new account has no file of its own yet to re-pick) — one place
+// that seeds `importState` and opens the review modal. `forcedAccountId`
+// skips `guessAccount`'s household-wide guess entirely: the deep link already
+// knows exactly which (just-created) account this is for.
+async function beginImport(text, fileName, { forcedAccountId } = {}) {
+  const guess = guessAccount(text, { accounts: state.accounts, filename: fileName });
+  const accountId = forcedAccountId || guess.accountId || preferredAccountId(state.accounts, state.currentUser) || state.accounts[0]?.id;
+  if (!accountId) { toast("No account to import into"); return; }
+  // `autoAccountId` is frozen here — it's what makes the "detected"/"guessed"
+  // note disappear the instant the user picks a different account themselves,
+  // rather than re-evaluating "was this a guess?" against a value that moves.
+  importState = { text, fileName, guess, autoAccountId: accountId, accountId: null };
+  renderAccountOptions($("#impAccount"), state.accounts, accountId);
+  const ok = await loadImportForAccount(accountId);
+  if (ok) $("#impScrim").classList.add("open");
+}
+
+$("#uploadBtn").addEventListener("click", () => { if (state.accounts.length) $("#importFile").click(); });
+$("#importFile").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = ""; // the File object is never kept beyond this read
+  if (!file) return;
+  await beginImport(await file.text(), file.name);
+});
+
+$("#impAccount").addEventListener("change", async (e) => {
+  const prev = importState?.accountId;
+  const ok = await loadImportForAccount(e.target.value);
+  if (!ok) e.target.value = prev ?? ""; // bad pairing — fall back, don't leave the modal half-updated
+});
+
+// (Re)parse the held file text against `accountId` and refresh the modal.
+// Returns false (and toasts) on a genuine mismatch — e.g. a card export
+// dropped onto a checking account — leaving `importState` on whatever account
+// last parsed successfully rather than closing the modal out from under a
+// mid-review account switch.
+async function loadImportForAccount(accountId) {
+  const acct = state.accounts.find((a) => a.id === accountId);
+  if (!acct) return false;
+  let parsed;
+  try {
+    parsed = readStatement(importState.text, { accountId });
+  } catch (err) {
+    if (err instanceof StatementImportError) { toast(`Import failed: ${err.message}`); return false; }
+    throw err;
+  }
+  if (parsed.needsMapping) { toast("Unrecognized statement format — this issuer isn't supported yet"); return false; }
+
+  let existing;
+  try {
+    existing = (await api(`/api/transactions?account_id=${encodeURIComponent(accountId)}`)).transactions;
+  } catch (err) { toast("Couldn't load that account's ledger: " + err.message); return false; }
+
+  // The same merchant rules the Credit subtab edits — resolving "ACH
+  // Withdrawal Wells Fargo Bank NA" to "Car Note" before anything downstream
+  // ever sees the raw bank text, which is what lets both the same-day dedupe
+  // tier AND the near-duplicate tier below recognize it against a
+  // hand-entered or previously-ruled row of the same name.
+  let rules = [];
+  try { rules = (await api(`/api/plan-targets?kind=${RULE_KIND}`)).plan_targets; } catch { rules = []; }
+  const renamed = applyRules(parsed.rows, rules, { accountId });
+
+  // Run BEFORE diffAgainstLedger and feed it `fresh` (shared/recurring.js):
+  // a projection (a future paycheck/bill staged from This Paycheck's recurring
+  // modal) carries no external_id and a guessed date, so the importer's own
+  // diff cannot see it — without this step the real row would land beside the
+  // projection it predicted instead of replacing it.
+  const sup = supersedeProjections(renamed, existing, { today: TODAY });
+  const diff = diffAgainstLedger(sup.fresh, existing);
+
+  importState = {
+    ...importState,
+    accountId,
+    issuer: parsed.issuer,
+    span: parsed.span,
+    rowCount: parsed.rowCount,
+    fresh: diff.fresh,
+    superseded: sup.superseded,
+    duplicates: diff.duplicates,
+    conflicts: diff.conflicts.map((c) => ({ ...c, decision: "update" })),
+    nearDuplicates: diff.nearDuplicates.map((n) => ({ ...n })),
+    totals: diff.totals,
+    included: new Set(diff.fresh.map((_, i) => i)),
+    categories: new Map(diff.fresh.map((r, i) => [i, r.description])),
+  };
+  $("#impAccount").value = accountId;
+  renderImportModal();
+  return true;
+}
+
+function renderImportModal() {
+  const s = importState;
+  const acct = state.accounts.find((a) => a.id === s.accountId);
+  $("#impTitle").textContent = `Import statement — ${acct.name}`;
+  const spanText = s.span.length ? `${s.span[0]} → ${s.span[1]}` : "no rows";
+  $("#impSummary").innerHTML = `Detected <b style="color:var(--text)">${s.issuer}</b> · ${spanText} · ${s.rowCount} rows parsed`;
+  // The note only describes how the CURRENT selection was arrived at. Once the
+  // user picks a different account than the auto-pick, there's no "guess" left
+  // to explain — they made the call.
+  $("#impAccountNote").textContent = s.accountId !== s.autoAccountId
+    ? ""
+    : s.guess?.accountId
+      ? "detected from the file"
+      : s.guess?.issuer
+        ? "couldn't tell which account from the file alone — defaulted below, pick the right one if it's wrong"
+        : "unrecognized issuer — pick the right account below";
+
+  const pills = $("#impPills"); pills.innerHTML = "";
+  const addPill = (cls, text) => { const sp = document.createElement("span"); sp.className = `pill ${cls}`; sp.textContent = text; pills.appendChild(sp); };
+  addPill("new", `${s.fresh.length} new`);
+  if (s.duplicates.length) addPill("dup", `${s.duplicates.length} already imported`);
+  if (s.conflicts.length) addPill("chg", `${s.conflicts.length} amount changed`);
+  if (s.superseded?.length) addPill("chg", `${s.superseded.length} replace a projection`);
+  if (s.nearDuplicates?.length) addPill("near", `${s.nearDuplicates.length} possible duplicate${s.nearDuplicates.length === 1 ? "" : "s"} — review`);
+
+  const confHost = $("#impConflicts"); confHost.innerHTML = "";
+  for (const c of s.conflicts) {
+    const div = document.createElement("div"); div.className = "conflict";
+    const info = document.createElement("span");
+    info.innerHTML = `⚠ an existing row at a different amount<br>
+      <span class="muted sm">${c.row.txn_date} · ${c.row.source} · <b style="color:var(--text)">${fmt(Math.abs(c.from))} → ${fmt(Math.abs(c.to))}</b></span>`;
+    const sp = document.createElement("span"); sp.className = "sp";
+    const upd = document.createElement("button"); upd.className = c.decision === "update" ? "btn" : "btn ghost"; upd.textContent = "update";
+    const skip = document.createElement("button"); skip.className = c.decision === "skip" ? "btn" : "btn ghost"; skip.textContent = "skip";
+    upd.onclick = () => { c.decision = "update"; renderImportModal(); };
+    skip.onclick = () => { c.decision = "skip"; renderImportModal(); };
+    div.append(info, sp, upd, skip);
+    confHost.appendChild(div);
+  }
+
+  // Near-duplicates: this row's resolved name matches an existing row — a
+  // hand entry, or one a past import never had a rule for — at the same
+  // amount, within a week. Not auto-merged (#58): overwrite the existing row
+  // with this one, add this one alongside it as a genuine second occurrence,
+  // or skip importing it.
+  const nearHost = $("#impNearDup"); nearHost.innerHTML = "";
+  for (const n of s.nearDuplicates || []) {
+    const div = document.createElement("div"); div.className = "conflict";
+    const info = document.createElement("span");
+    info.innerHTML = `⚠ "${n.row.source}" ${fmt(Math.abs(signedAmount(n.row)))} already exists ${n.days_apart} day${n.days_apart === 1 ? "" : "s"} away<br>
+      <span class="muted sm">existing: ${n.existing.txn_date} · ${n.existing.source} — new: ${n.row.txn_date} · ${n.row.source}</span>`;
+    const sp = document.createElement("span"); sp.className = "sp";
+    const ov = document.createElement("button"); ov.className = n.decision === "overwrite" ? "btn" : "btn ghost"; ov.textContent = "overwrite";
+    const dup = document.createElement("button"); dup.className = n.decision === "duplicate" ? "btn" : "btn ghost"; dup.textContent = "add duplicate";
+    const skip = document.createElement("button"); skip.className = n.decision === "skip" ? "btn" : "btn ghost"; skip.textContent = "skip";
+    ov.onclick = () => { n.decision = "overwrite"; renderImportModal(); };
+    dup.onclick = () => { n.decision = "duplicate"; renderImportModal(); };
+    skip.onclick = () => { n.decision = "skip"; renderImportModal(); };
+    div.append(info, sp, ov, dup, skip);
+    nearHost.appendChild(div);
+  }
+
+  const categories = [...document.querySelectorAll("#categories option")].map((o) => o.textContent);
+  const tbody = $("#impRows"); tbody.innerHTML = "";
+  s.fresh.forEach((r, i) => {
+    const tr = document.createElement("tr");
+    if (!r.description) tr.className = "needcat";
+
+    const cbTd = document.createElement("td");
+    const chk = document.createElement("input"); chk.type = "checkbox"; chk.checked = s.included.has(i);
+    chk.onchange = () => { if (chk.checked) s.included.add(i); else s.included.delete(i); renderImportTotals(); };
+    cbTd.appendChild(chk); tr.appendChild(cbTd);
+
+    const dateTd = document.createElement("td"); dateTd.className = "num"; dateTd.textContent = r.txn_date; tr.appendChild(dateTd);
+    const srcTd = document.createElement("td"); srcTd.textContent = r.source; tr.appendChild(srcTd);
+
+    const catTd = document.createElement("td");
+    const current = s.categories.get(i) || r.description || "?";
+    const sel = document.createElement("select");
+    const options = categories.includes(current) ? categories : [current, ...categories];
+    for (const cat of options) {
+      const opt = document.createElement("option"); opt.value = cat; opt.textContent = cat; opt.selected = cat === current;
+      sel.appendChild(opt);
+    }
+    sel.onchange = () => { s.categories.set(i, sel.value); };
+    catTd.appendChild(sel);
+    if (current === "?") { const note = document.createElement("span"); note.className = "sm muted"; note.style.marginLeft = "6px"; note.textContent = "needs one"; catTd.appendChild(note); }
+    tr.appendChild(catTd);
+
+    const net = signedAmount(r);
+    const amtTd = document.createElement("td"); amtTd.className = "r" + (net < 0 ? " pos" : "");
+    amtTd.textContent = (net < 0 ? "+" : "−") + fmt(Math.abs(net));
+    tr.appendChild(amtTd);
+    tr.appendChild(document.createElement("td"));
+    tbody.appendChild(tr);
+  });
+
+  renderImportTotals();
+}
+
+function renderImportTotals() {
+  const s = importState;
+  let deposits = 0, withdrawals = 0;
+  for (const i of s.included) {
+    const r = s.fresh[i];
+    deposits += Number(r.deposit) || 0;
+    withdrawals += Number(r.withdrawal) || 0;
+  }
+  deposits = round2(deposits); withdrawals = round2(withdrawals);
+  $("#impTotals").innerHTML =
+    `<span>withdrawals <b class="num">−${fmt(withdrawals)}</b></span>` +
+    (deposits ? `<span>deposits <b class="num pos">+${fmt(deposits)}</b></span>` : "");
+
+  const match = $("#impMatch");
+  const excluded = s.fresh.length - s.included.size;
+  if (excluded === 0) {
+    const fileFreshNet = round2((s.totals.fresh_charges || 0) - (s.totals.fresh_credits || 0));
+    const shownNet = round2(withdrawals - deposits);
+    const ok = Math.abs(fileFreshNet - shownNet) < 0.01;
+    match.textContent = ok ? `✓ matches the statement total ${fmt(fileFreshNet)}` : `⚠ totals don't reconcile — ${fmt(shownNet)} shown vs ${fmt(fileFreshNet)} parsed`;
+    match.style.color = ok ? "" : "var(--warn)";
+  } else {
+    match.textContent = `${excluded} row${excluded === 1 ? "" : "s"} excluded by you — totals above reflect what will import`;
+    match.style.color = "";
+  }
+
+  const n = s.included.size
+    + s.conflicts.filter((c) => c.decision === "update").length
+    + (s.nearDuplicates || []).filter((nd) => nd.decision !== "skip").length;
+  $("#impConfirm").textContent = `Import ${n} row${n === 1 ? "" : "s"}`;
+  $("#impConfirm").disabled = n === 0 && !s.duplicates.some((d) => d.matched_by !== "external_id");
+}
+
+function closeImport() { $("#impScrim").classList.remove("open"); importState = null; }
+$("#impCancel").addEventListener("click", closeImport);
+$("#impScrim").addEventListener("click", (e) => { if (e.target.id === "impScrim") closeImport(); });
+
+$("#impConfirm").addEventListener("click", async () => {
+  const s = importState;
+  const acct = s && state.accounts.find((a) => a.id === s.accountId);
+  if (!s || !acct) return closeImport();
+  // Confirming reloads the ledger (same as switching the `#account` picker),
+  // which would otherwise silently drop whatever's staged behind Save.
+  if (hasPending() && !confirm("Importing reloads the ledger. Discard unsaved changes?")) return;
+  const batch = `import-${acct.id}-${s.span[0] || "x"}-${s.span[1] || "x"}-${s.rowCount}`;
+  const rows = [];
+  for (const i of s.included) {
+    const r = s.fresh[i];
+    rows.push(toBulkRow({ ...r, description: s.categories.get(i) || r.description }));
+  }
+  for (const d of s.duplicates) {
+    if (d.matched_by === "external_id") continue; // exact match already — nothing to adopt
+    rows.push(toBulkRow(d.row, { update_id: d.adopt_id }));
+  }
+  for (const c of s.conflicts) {
+    if (c.decision !== "update") continue;
+    rows.push(toBulkRow(c.row, { update_id: c.update_id }));
+  }
+  for (const x of s.superseded || []) {
+    rows.push(toBulkRow(x.row, { update_id: x.update_id }));
+  }
+  // Near-duplicates: "overwrite" adopts the existing row (same id, its fields
+  // replaced — identical to a duplicate's adopt_id above), "duplicate" inserts
+  // this row alongside it as its own new row, "skip" writes nothing for it.
+  for (const n of s.nearDuplicates || []) {
+    if (n.decision === "skip") continue;
+    rows.push(toBulkRow(n.row, n.decision === "overwrite" ? { update_id: n.existing.id } : {}));
+  }
+  if (!rows.length) { closeImport(); return; }
+  $("#impConfirm").disabled = true;
+  try {
+    const res = await api("/api/transactions/bulk", { method: "POST", body: { account_id: acct.id, owner: acct.owner, import_batch: batch, rows } });
+    closeImport();
+    // Jump the Ledger to whatever account the import actually landed on, which
+    // may not be the one it was open to when Upload was clicked — that's the
+    // whole point of letting the file pick the account.
+    state.accountId = acct.id;
+    $("#account").value = acct.id;
+    await loadLedger();
+    loadSyncStatus();
+    toast(`Imported ${res.inserted} new, updated ${res.updated}, skipped ${res.skipped} — onto ${acct.name}`);
+  } catch (e) {
+    toast("Import failed: " + e.message);
+    $("#impConfirm").disabled = false;
+  }
+});
+
 // --- init ------------------------------------------------------------------
 
 $("#account").addEventListener("change", (e) => {
@@ -1231,6 +1638,7 @@ $("#account").addEventListener("change", (e) => {
 });
 
 $("#userChip").addEventListener("click", showWho);
+$("#who").addEventListener("click", (e) => { if (e.target.id === "who") closeWho(); });
 $("#saveBtn").addEventListener("click", applyPending);
 $("#discardBtn").addEventListener("click", discardPending);
 
@@ -1367,6 +1775,22 @@ window.addEventListener("beforeunload", (e) => { if (hasPending()) { e.preventDe
     await loadAccounts();
     await loadLedger();
     loadSyncStatus();
+    // Deep-linked from Accounts' "Create & upload statement". A browser will
+    // only open a file picker from a real click, and this page load is not
+    // one — so that button reads the file itself (still inside its own click)
+    // and hands the text across the navigation via sessionStorage, keyed to
+    // the account it's for. Landing here just picks that text back up and
+    // feeds it into the exact same `beginImport` the real uploader uses.
+    if (params.get("upload") === "1" && state.accountId === params.get("account")) {
+      const pendingRaw = sessionStorage.getItem(PENDING_IMPORT_KEY);
+      if (pendingRaw) {
+        sessionStorage.removeItem(PENDING_IMPORT_KEY);
+        try {
+          const pending = JSON.parse(pendingRaw);
+          if (pending.accountId === state.accountId) await beginImport(pending.text, pending.fileName, { forcedAccountId: state.accountId });
+        } catch { /* malformed/foreign sessionStorage value — ignore, land on the ledger as normal */ }
+      }
+    }
   } catch (e) {
     document.querySelector("main").innerHTML = `<div class="empty">Failed to load: ${e.message}</div>`;
   }

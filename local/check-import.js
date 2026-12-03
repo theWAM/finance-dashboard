@@ -48,7 +48,7 @@ import {
   ADAPTERS,
 } from "../shared/statement-import.js";
 import { parseCsvRecords } from "../shared/csv.js";
-import { RULE_KIND, compileRules, applyRules } from "../shared/card-rules.js";
+import { RULE_KIND, compileRule, compileRules, applyRules } from "../shared/card-rules.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STAGING = join(process.env.HOME || "", "Downloads", "CSVs");
@@ -583,6 +583,49 @@ head("5. diff mechanics — updates, mirrored payments, and same-day collisions"
   //     re-uploading the statement has to bring it back.
   const tomb = asLedger(first.rows).map((r) => ({ ...r, deleted_at: "2026-10-01T00:00:00Z" }));
   check(diffAgainstLedger(first.rows, tomb).counts.fresh === 2, `a soft-deleted row does not shadow a re-import`);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Near-duplicates — the hand-entry/import seam
+// ---------------------------------------------------------------------------
+
+head("6. near-duplicates — rule-renamed rows across a date gap");
+
+{
+  const ACC = "fixture-checking";
+  const asLedger = (rows, extra = {}) =>
+    rows.map((r, i) => ({
+      id: `near-${i}`, account_id: ACC, txn_date: r.txn_date, description: r.description,
+      source: r.source, deposit: r.deposit, withdrawal: r.withdrawal, note: r.note,
+      external_id: r.external_id, transfer_id: null, deleted_at: null, ...extra,
+    }));
+  const rule = compileRule({
+    data: { match: "WELLS FARGO BANK NA", match_type: "contains", description: "Loan Payment", source: "Car Note" },
+  });
+
+  // (a) A rule-renamed row 3 days off an unmatched hand-entered "Car Note" of
+  //     the same amount is a near-duplicate, not fresh — and not auto-merged.
+  const hand = asLedger([{ txn_date: "2026-11-12", description: "Loan Payment", source: "Car Note", deposit: 0, withdrawal: 380.20, note: "", external_id: null }]);
+  const imported = applyRules(
+    [{ txn_date: "2026-11-15", description: "Transportation", source: "ACH Withdrawal Wells Fargo Bank NA", deposit: 0, withdrawal: 380.20, note: "" }],
+    [rule]
+  );
+  const dNear = diffAgainstLedger(imported, hand);
+  check(dNear.counts.fresh === 0 && dNear.counts.nearDuplicates === 1, `a renamed row 3 days off a hand entry is a near-duplicate, not fresh`);
+  check(dNear.nearDuplicates[0]?.decision === "overwrite" && dNear.nearDuplicates[0]?.days_apart === 3, `defaults to "overwrite" and reports the day gap`);
+
+  // (b) Outside the window it is fresh again.
+  const farHand = asLedger([{ ...hand[0], txn_date: "2026-10-01" }]);
+  const dFar = diffAgainstLedger(imported, farHand);
+  check(dFar.counts.fresh === 1 && dFar.counts.nearDuplicates === 0, `ten weeks off, it is NOT a near-duplicate`);
+
+  // (c) Without a matching rule, the row is never renamed, so a same-amount,
+  //     different-day coincidence at an UNRESOLVED merchant string must stay
+  //     fresh — the raw statement text alone cannot tell a repeat visit from a
+  //     duplicate, so this tier must not guess.
+  const unruled = [{ txn_date: "2026-11-15", description: "Food", source: "CHIPOTLE 5275", deposit: 0, withdrawal: 10.07, note: "" }];
+  const handChipotle = asLedger([{ txn_date: "2026-11-12", description: "Food", source: "Chipotle", deposit: 0, withdrawal: 10.07, note: "", external_id: null }]);
+  check(diffAgainstLedger(unruled, handChipotle).counts.fresh === 1, `an un-renamed merchant never enters this tier, even on an exact amount match`);
 }
 
 // ---------------------------------------------------------------------------

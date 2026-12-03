@@ -1,0 +1,49 @@
+/* ===========================================================================
+   components.css — chrome shared by every local page (Phase 17 / T49).
+   ---------------------------------------------------------------------------
+   Promoted out of five pages' own copy-pasted <style> blocks: index.html,
+   paycheck.html, plan.html, csp.html, dashboard.html. Every rule below was
+   verified byte-identical (same selector, same declarations) across at least
+   four of those five files before being moved here — anything that diverged
+   even slightly between pages (the Ledger's `.btn` using `color: white`
+   where every other page uses `color: var(--on-accent)`; `.row-actions`
+   using a different width on each page) was deliberately LEFT where it was,
+   so this file introduces zero rendering change on any existing page. Link
+   it BEFORE each page's own <style> block so a page's own rules still win
+   wherever it still needs to override or add to something here.
+
+   Colors live in theme.css, not here — this file is layout/chrome only.
+*/
+* { box-sizing: border-box; }
+body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; margin: 0; background: var(--bg); color: var(--text); font-size: 14px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
+
+/* The nav itself — nav.js restyles this into a sidebar via its own injected
+   CSS (same self-contained pattern as nav-plan.js/timeframe-ui.js/settings.js);
+   this is the pre-sidebar fallback and what a page renders before nav.js
+   mounts, or if nav.js is ever absent from a page. */
+.nav { display: flex; gap: 4px; }
+.nav a { color: var(--muted); text-decoration: none; padding: 6px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; }
+.nav a:hover { color: var(--text); background: var(--panel-2); }
+.nav a.active { color: var(--text); background: var(--accent-weak); }
+
+.grow { flex: 1; }
+.muted { color: var(--muted); }
+
+.btn:hover { filter: var(--btn-hover-filter); }
+.btn.ghost { background: var(--accent-weak); color: var(--text); }
+.btn[disabled] { opacity: .4; cursor: default; }
+.dirty-note { color: var(--warn); font-size: 12px; white-space: nowrap; }
+
+.userchip { display: inline-flex; align-items: center; gap: 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 5px 6px 5px 12px; cursor: pointer; }
+.userchip .avatar img { width: 100%; height: 100%; object-fit: cover; }
+.userchip .switch { color: var(--muted); font-size: 11px; }
+
+.toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 10; }
+.toast.show { opacity: 1; }
+
+.del { background: transparent; border: none; color: var(--muted); cursor: pointer; border-radius: 6px; padding: 4px 8px; font-size: 15px; }
+.del:hover { color: var(--neg); background: var(--panel-2); }
+
+table { border-collapse: collapse; width: 100%; }
+td.num input { text-align: right; font-variant-numeric: tabular-nums; }

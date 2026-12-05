@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Finance Dashboard — Ledger</title>
 <link rel="stylesheet" href="./theme.css" />
+<link rel="stylesheet" href="./components.css" />
 <!-- Colors live in theme.css. theme-boot.js applies the current PROFILE's theme
      before the first paint — blocking and classic on purpose: settings.js is a
      deferred module, so letting it do this would flash the wrong theme on every
@@ -303,6 +304,23 @@
   .match { display: flex; align-items: center; gap: 8px; padding: 11px 18px; font-size: 13px; color: var(--pos); }
   .guarantee { padding: 11px 18px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
   .foot { display: flex; align-items: center; gap: 10px; padding: 14px 18px; justify-content: flex-end; border-top: 1px solid var(--line); }
+
+  /* ---- "All accounts" (Phase 17 / T52), a read-only view entirely separate
+     from the editable single-account table above --------------------------- */
+  .aa-filterbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .aa-filterbar select, .aa-filterbar input { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; color: var(--text); }
+  .aa-layout { display: grid; grid-template-columns: 1fr 280px; gap: 18px; align-items: start; }
+  @media (max-width: 860px) { .aa-layout { grid-template-columns: 1fr; } }
+  table.aa-table { border-collapse: collapse; width: 100%; }
+  table.aa-table th { text-align: left; color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  table.aa-table td { padding: 6px 10px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  table.aa-table td.aa-acct { font-variant-numeric: initial; color: var(--muted); font-size: 12px; }
+  table.aa-table td.aa-amt.pos { color: var(--pos); }
+  table.aa-table td.aa-amt.neg { color: var(--neg); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 12px; }
+  .stat-kv { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .stat-kv:last-child { border-bottom: none; }
 </style>
 </head>
 <body>
@@ -327,6 +345,7 @@
   <span id="syncStatus" class="filter-count" title=""></span>
   <div class="grow"></div>
   <span id="dirtyNote" class="dirty-note" hidden>unsaved changes</span>
+  <button id="undoBtn" class="btn ghost" hidden>Undo</button>
   <button id="discardBtn" class="btn ghost" hidden>Discard</button>
   <button id="saveBtn" class="btn" disabled>Save</button>
   <div class="stat"><span class="label" id="lblIn">Deposits</span><span class="value pos" id="totIn">—</span></div>
@@ -345,41 +364,83 @@
     <span id="fCount" class="filter-count"></span>
   </template>
 
-  <div id="bulkBar" class="bulkbar" hidden>
-    <span class="bulk-count" id="bulkCount">0 selected</span>
-    <select id="bulkField">
-      <option value="">Set a field…</option>
-      <option value="txn_date">Date</option>
-      <option value="description">Category</option>
-      <option value="source">Source / Recipient</option>
-      <option value="deposit" id="bfDep">Deposit</option>
-      <option value="withdrawal" id="bfWd">Withdrawal</option>
-    </select>
-    <span id="bulkValueWrap"></span>
-    <button id="bulkApply" class="btn" disabled>Apply to selected</button>
-    <div class="grow"></div>
-    <button id="bulkDelete" class="btn ghost">Delete selected</button>
-    <button id="bulkClearSel" class="btn ghost">Clear selection</button>
+  <div id="singleAccountView">
+    <div id="bulkBar" class="bulkbar" hidden>
+      <span class="bulk-count" id="bulkCount">0 selected</span>
+      <select id="bulkField">
+        <option value="">Set a field…</option>
+        <option value="txn_date">Date</option>
+        <option value="description">Category</option>
+        <option value="source">Source / Recipient</option>
+        <option value="deposit" id="bfDep">Deposit</option>
+        <option value="withdrawal" id="bfWd">Withdrawal</option>
+      </select>
+      <span id="bulkValueWrap"></span>
+      <button id="bulkApply" class="btn" disabled>Apply to selected</button>
+      <div class="grow"></div>
+      <button id="bulkDelete" class="btn ghost">Delete selected</button>
+      <button id="bulkClearSel" class="btn ghost">Clear selection</button>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="col-check"><input type="checkbox" id="selectAll" title="Select all shown"></th>
+          <th class="col-date">Date</th>
+          <th class="col-cat">Category</th>
+          <th>Source / Recipient</th>
+          <th class="col-dep" id="hDep" style="text-align:right">Deposit +</th>
+          <th class="col-wd" id="hWd" style="text-align:right">Withdrawal −</th>
+          <th class="col-amt" style="text-align:right">Amount</th>
+          <th class="col-bal" id="hBal" style="text-align:right">Balance</th>
+          <th class="row-actions"></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+      <tfoot id="addFoot"></tfoot>
+    </table>
+    <div id="empty" class="empty" hidden>No transactions yet. Add one below.</div>
   </div>
 
-  <table>
-    <thead>
-      <tr>
-        <th class="col-check"><input type="checkbox" id="selectAll" title="Select all shown"></th>
-        <th class="col-date">Date</th>
-        <th class="col-cat">Category</th>
-        <th>Source / Recipient</th>
-        <th class="col-dep" id="hDep" style="text-align:right">Deposit +</th>
-        <th class="col-wd" id="hWd" style="text-align:right">Withdrawal −</th>
-        <th class="col-amt" style="text-align:right">Amount</th>
-        <th class="col-bal" id="hBal" style="text-align:right">Balance</th>
-        <th class="row-actions"></th>
-      </tr>
-    </thead>
-    <tbody id="rows"></tbody>
-    <tfoot id="addFoot"></tfoot>
-  </table>
-  <div id="empty" class="empty" hidden>No transactions yet. Add one below.</div>
+  <!-- "All accounts" (Phase 17 / T52) — a separate, read-only view entirely:
+       populated by app.js's renderAllAccounts(), never touches anything in
+       #singleAccountView above. Editing in this mode is intentionally out of
+       scope for this landing (see TASKS.md T52) — merging the staged-edit,
+       pairing and import machinery across accounts that may be a different
+       type (checking vs. card) each is real work with real regression risk
+       on the page used daily, so it's deferred rather than rushed. -->
+  <div id="allAccountsView" hidden>
+    <div class="aa-filterbar">
+      <select id="aaCategory"><option value="">All categories</option></select>
+      <input type="text" id="aaSearch" placeholder="Search merchant…">
+    </div>
+    <div class="aa-layout">
+      <table class="aa-table">
+        <thead>
+          <tr>
+            <th class="col-date">Date</th>
+            <th>Account</th>
+            <th class="col-cat">Category</th>
+            <th>Source / Recipient</th>
+            <th style="text-align:right">Amount</th>
+            <th style="text-align:right">Balance</th>
+          </tr>
+        </thead>
+        <tbody id="aaRows"></tbody>
+      </table>
+      <div class="card">
+        <h2>Summary</h2>
+        <div class="stat-kv"><span class="muted">Total transactions</span><span id="aaStatCount">—</span></div>
+        <div class="stat-kv"><span class="muted">Largest transaction</span><span id="aaStatLargest">—</span></div>
+        <div class="stat-kv"><span class="muted">Average transaction</span><span id="aaStatAvg">—</span></div>
+        <div class="stat-kv"><span class="muted">Total income</span><span id="aaStatIncome">—</span></div>
+        <div class="stat-kv"><span class="muted">Total spending</span><span id="aaStatSpend">—</span></div>
+        <div class="stat-kv"><span class="muted">First transaction</span><span id="aaStatFirst">—</span></div>
+        <div class="stat-kv"><span class="muted">Last transaction</span><span id="aaStatLast">—</span></div>
+      </div>
+    </div>
+    <div id="aaEmpty" class="empty" hidden>No transactions match this filter.</div>
+  </div>
 </main>
 
 <datalist id="categories">
@@ -442,6 +503,7 @@
 </div>
 
 <script type="module" src="./mock-api.js"></script>
+<script type="module" src="./nav.js"></script>
 <script type="module" src="./settings.js"></script>
 <script type="module" src="./app.js"></script>
 </body>

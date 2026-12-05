@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Finance Dashboard — This Paycheck</title>
 <link rel="stylesheet" href="./theme.css" />
+<link rel="stylesheet" href="./components.css" />
 <!-- Colors live in theme.css. theme-boot.js applies the current PROFILE's theme
      before the first paint — blocking and classic on purpose: settings.js is a
      deferred module, so letting it do this would flash the wrong theme on every
@@ -369,6 +370,7 @@
     <div class="toolbar">
       <span class="grow"></span>
       <span id="dirtyNote" class="dirty-note" hidden>unsaved changes</span>
+      <button id="undoBtn" class="btn ghost" hidden>Undo</button>
       <button id="discardBtn" class="btn ghost" hidden>Discard</button>
       <button id="saveBtn" class="btn" disabled>Save to ledger</button>
     </div>
@@ -468,6 +470,7 @@
             <span class="grow"></span>
             <button class="btn ghost" id="applyRulesBtn">Apply to this window</button>
             <span id="rulesDirtyNote" class="dirty-note" hidden>unsaved rules</span>
+            <button class="btn ghost" id="rulesUndoBtn" hidden>Undo</button>
             <button class="btn ghost" id="rulesDiscardBtn" hidden>Discard</button>
             <button class="btn" id="rulesSaveBtn" disabled>Save rules</button>
           </div>
@@ -493,6 +496,7 @@
       <div class="toolbar">
         <span class="grow"></span>
         <span id="cardDirtyNote" class="dirty-note" hidden>unsaved changes</span>
+        <button id="cardUndoBtn" class="btn ghost" hidden>Undo</button>
         <button id="cardDiscardBtn" class="btn ghost" hidden>Discard</button>
         <button id="cardSaveBtn" class="btn" disabled>Save to ledger</button>
       </div>
@@ -599,6 +603,7 @@
 </div>
 
 <script type="module" src="./mock-api.js"></script>
+<script type="module" src="./nav.js"></script>
 <script type="module" src="./settings.js"></script>
 <script type="module" src="./paycheck.js"></script>
 </body>

@@ -465,6 +465,11 @@ function planMoreEl(plan) {
   fields.className = "plan-fields";
   fields.appendChild(moneyField("Take-home /mo", plan.data.take_home, (v) => { plan.data.take_home = v; markDirty(plan); render(); }));
   fields.appendChild(moneyField("Gross /mo", plan.data.gross_monthly, (v) => { plan.data.gross_monthly = v; markDirty(plan); }));
+  // Dashboard's "Monthly spending" widget flags any month over this — not a
+  // CSP bucket target (it compares against TOTAL cash spend, buckets and all,
+  // not just Guilt-Free), so it lives here as its own plan-level setting
+  // rather than borrowing a bucket's number for a different comparison.
+  fields.appendChild(moneyField("Flag spending above /mo", plan.data.spend_flag ?? 600, (v) => { plan.data.spend_flag = v; markDirty(plan); }));
   body.appendChild(fields);
 
   body.appendChild(netWorthEl(plan));

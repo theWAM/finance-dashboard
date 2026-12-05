@@ -9,6 +9,7 @@ import {
 import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError, guessAccount } from "./shared/statement-import.js";
 import { supersedeProjections } from "./shared/recurring.js";
 import { RULE_KIND, applyRules } from "./shared/card-rules.js";
+import { createUndoStack, flashUndo } from "./undo-stack.js";
 
 mountPlanNav(document.querySelector(".nav"), { view: null });
 
@@ -42,6 +43,9 @@ const byDate = (a, b) =>
   (dayRank(a) - dayRank(b)) ||
   cmp(a.created_at || "", b.created_at || "");
 
+// sessionStorage key accounts.js's "Create & upload statement" writes to —
+// see the `?upload=1` handling in init() below.
+const PENDING_IMPORT_KEY = "fd-pending-import";
 const TODAY = new Date().toISOString().slice(0, 10);
 const params = new URLSearchParams(location.search);
 // A repeatable (?source=a&source=b) or comma-separated (?source=a,b) param,
@@ -85,6 +89,7 @@ const state = {
   delPairs: new Set(),    // row ids whose delete should take the whole movement
 };
 const accountById = () => new Map(state.accounts.map((a) => [a.id, a]));
+const undo = createUndoStack();
 
 async function api(path, opts) {
   const res = await fetch(path, {
@@ -173,6 +178,13 @@ async function selectUser(id) {
 
 const isCard = () => state.account?.type === "credit_card";
 
+// Phase 17 / T52 — "All accounts" is a sentinel accountId, never a real one
+// (real ids are never written as "__all__"), so every existing accountId
+// comparison elsewhere in this file is unaffected by its existence.
+const ALL_ACCOUNTS = "__all__";
+const isAllAccounts = () => state.accountId === ALL_ACCOUNTS;
+const isCardType = (type) => type === "credit_card"; // same rule as isCard(), per-row
+
 // Grouping + ordering for the account <optgroup>s — checking first (the
 // common case), then cards, then anything else, each alphabetized within.
 const ACCOUNT_GROUP_LABELS = { checking: "Checking", credit_card: "Credit Cards", savings: "Savings", investment: "Investments", loan: "Loans" };
@@ -182,8 +194,17 @@ const ACCOUNT_GROUP_ORDER = ["checking", "credit_card", "savings", "investment",
 // account picker uses — also what the uploader's account-override dropdown
 // shows, so overriding a guess picks from the same universe switching the
 // Ledger's own account does.
-function renderAccountOptions(sel, accounts, selectedId) {
+// `withAll`: Phase 17 / T52 — only the main `#account` picker offers "All
+// accounts"; the import modal's account picker (a second caller of this
+// function) must always resolve to one real account to import into.
+function renderAccountOptions(sel, accounts, selectedId, { withAll = false } = {}) {
   sel.innerHTML = "";
+  if (withAll && accounts.length > 1) {
+    const opt = document.createElement("option");
+    opt.value = ALL_ACCOUNTS;
+    opt.textContent = "All accounts";
+    sel.appendChild(opt);
+  }
   const groups = new Map();
   for (const a of accounts) {
     const key = a.type || "checking";
@@ -200,9 +221,7 @@ function renderAccountOptions(sel, accounts, selectedId) {
     for (const a of groups.get(key)) {
       const opt = document.createElement("option");
       opt.value = a.id;
-      // Debt displays positive everywhere outside the stored balance itself.
-      const bal = key === "credit_card" ? -a.balance : a.balance;
-      opt.textContent = `${a.name} — ${fmt(bal)}`;
+      opt.textContent = a.name;
       og.appendChild(opt);
     }
     sel.appendChild(og);
@@ -230,11 +249,11 @@ async function loadAccounts() {
     : accounts;
   state.accounts = visible;
 
-  if (!state.accountId || !visible.some((a) => a.id === state.accountId)) {
+  if (!state.accountId || (!isAllAccounts() && !visible.some((a) => a.id === state.accountId))) {
     state.accountId = preferredAccountId(visible, state.currentUser);
   }
-  renderAccountOptions($("#account"), visible, state.accountId);
-  $("#uploadBtn").disabled = visible.length === 0;
+  renderAccountOptions($("#account"), visible, state.accountId, { withAll: true });
+  $("#uploadBtn").disabled = visible.length === 0 || isAllAccounts();
 }
 
 // --- ledger data + staging -------------------------------------------------
@@ -248,10 +267,27 @@ function clearPending() {
   state.unlink.clear();
   state.delPairs.clear();
   addDraft = freshDraft();
+  undo.clear();
 }
 
 async function loadLedger() {
   $("#dailyCheck").hidden = true; // stale projection from whatever account was open before
+
+  // Phase 17 / T52 — "All accounts" is a completely separate, read-only
+  // path: it never touches state.rows/state.account/the staged-edit maps,
+  // so the single-account branch below (and everything rowEl()/render()/
+  // applyPending() do with that state) is reached only when it always was.
+  // (loadAccounts() sets this too, on person-switch — this also covers the
+  // more common case of switching accounts without switching person.)
+  $("#uploadBtn").disabled = isAllAccounts() || state.accounts.length === 0;
+  $("#singleAccountView").hidden = isAllAccounts();
+  $("#allAccountsView").hidden = !isAllAccounts();
+  if (isAllAccounts()) {
+    clearPending(); // don't carry stale staged edits from whatever account was open before
+    await loadAllAccounts();
+    return;
+  }
+
   if (!state.accountId) { state.rows = []; state.account = null; clearPending(); resetFilter(); buildFilters(); render(); return; }
   const [{ account, transactions }, transfers] = await Promise.all([
     api(`/api/transactions?account_id=${encodeURIComponent(state.accountId)}`),
@@ -265,6 +301,100 @@ async function loadLedger() {
   buildFilters();         // rebuild category/source checkboxes for this account
   render();
 }
+
+// --- "All accounts" (Phase 17 / T52) — read-only, separate from everything
+// above. Fetches every visible account's own ledger (each already carries
+// its own correct running_balance from the server's per-account branch — no
+// single running balance is invented across accounts, same reasoning the
+// server comment above `GET /api/transactions` already states), tags each
+// row with where it came from, and merges by date. ----------------------
+
+let aaRows = []; // merged rows across every visible account, oldest → newest
+
+async function loadAllAccounts() {
+  $("#openingValue").textContent = "—";
+  $("#totIn").textContent = "—";
+  $("#totOut").textContent = "—";
+  const balEl = $("#balance");
+  balEl.textContent = "—";
+  balEl.classList.remove("neg");
+  balEl.title = "Pick one account to see its balance";
+
+  const results = await Promise.all(
+    state.accounts.map((a) => api(`/api/transactions?account_id=${encodeURIComponent(a.id)}`))
+  );
+  aaRows = [];
+  for (const { account, transactions } of results) {
+    for (const t of transactions) aaRows.push({ ...t, _accountName: account.name, _accountType: account.type });
+  }
+  aaRows.sort((a, b) => (a.txn_date < b.txn_date ? -1 : a.txn_date > b.txn_date ? 1 : (a.created_at || "").localeCompare(b.created_at || "")));
+
+  const cats = [...new Set(aaRows.map((r) => r.description).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const catSel = $("#aaCategory");
+  const prevCat = catSel.value;
+  catSel.innerHTML = `<option value="">All categories</option>` + cats.map((c) => `<option${c === prevCat ? " selected" : ""}>${escAA(c)}</option>`).join("");
+
+  renderAllAccounts();
+}
+
+const escAA = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function renderAllAccounts() {
+  const category = $("#aaCategory").value;
+  const q = $("#aaSearch").value.trim().toLowerCase();
+  const { from, to } = state.filter;
+  const rows = aaRows.filter((r) => {
+    if (from && r.txn_date < from) return false;
+    if (to && r.txn_date > to) return false;
+    if (category && r.description !== category) return false;
+    if (q) {
+      const hay = `${r.source || ""} ${r.description || ""} ${r.note || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const tbody = $("#aaRows");
+  $("#aaEmpty").hidden = rows.length > 0;
+  tbody.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const r of rows) {
+    const dep = Number(r.deposit) || 0, wd = Number(r.withdrawal) || 0;
+    const card = isCardType(r._accountType);
+    const amt = dep > 0 ? dep : -wd; // signed, before the per-type flip
+    const shownAmt = card ? -amt : amt;
+    const bal = card ? round2(-r.running_balance) : r.running_balance;
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${escAA(r.txn_date)}</td>
+      <td class="aa-acct">${escAA(r._accountName)}</td>
+      <td>${escAA(r.description)}</td>
+      <td>${escAA(r.source)}</td>
+      <td class="aa-amt ${shownAmt < 0 ? "neg" : "pos"}" style="text-align:right">${fmt(shownAmt)}</td>
+      <td style="text-align:right">${fmt(bal)}</td>`;
+    frag.appendChild(tr);
+  }
+  tbody.appendChild(frag);
+
+  // Summary strip — same shape as the Accounts/Transactions-style sidebar
+  // elsewhere in this phase, computed over the FILTERED set.
+  const n = rows.length;
+  const amounts = rows.map((r) => (Number(r.deposit) || 0) - (Number(r.withdrawal) || 0));
+  const income = rows.reduce((a, r) => a + (Number(r.deposit) || 0), 0);
+  const spend = rows.reduce((a, r) => a + (Number(r.withdrawal) || 0), 0);
+  const largest = n ? Math.max(...amounts.map(Math.abs)) : 0;
+  const dates = rows.map((r) => r.txn_date).sort();
+  $("#aaStatCount").textContent = String(n);
+  $("#aaStatLargest").textContent = n ? fmt(largest) : "—";
+  $("#aaStatAvg").textContent = n ? fmt((income + spend) / n) : "—";
+  $("#aaStatIncome").textContent = fmt(income);
+  $("#aaStatSpend").textContent = fmt(spend);
+  $("#aaStatFirst").textContent = dates[0] || "—";
+  $("#aaStatLast").textContent = dates[dates.length - 1] || "—";
+}
+
+$("#aaCategory").addEventListener("change", renderAllAccounts);
+$("#aaSearch").addEventListener("input", renderAllAccounts);
 
 // --- filtering (date window → category → source) ---------------------------
 
@@ -296,7 +426,14 @@ const payAnchor = () => timeframeAnchor(state.rows, {
 // and behaves exactly as it did when all of it lived in this file.
 const tf = mountTimeframe($("#timeframe"), {
   context: () => payAnchor(),
-  onChange: ({ from, to }) => { state.filter.from = from; state.filter.to = to; render(); },
+  // The chip/panel are page-level (mounted once, outside #singleAccountView),
+  // so they stay visible in All-accounts mode too — route the date window to
+  // whichever view is live rather than leaving it wired only to render() and
+  // silently inert while #allAccountsView is showing.
+  onChange: ({ from, to }) => {
+    state.filter.from = from; state.filter.to = to;
+    if (isAllAccounts()) renderAllAccounts(); else render();
+  },
   summaryExtra: () => {
     const n = state.filter.categories.size + state.filter.sources.size;
     return n ? `${n} filter${n === 1 ? "" : "s"}` : "";
@@ -442,11 +579,13 @@ $("#dcActual").addEventListener("input", (e) => {
 $("#dcApply").addEventListener("click", () => {
   const diff = round2(Number($("#dcActual").value) - dcProjected);
   if (Math.abs(diff) < 0.01) return;
+  const tempId = "new-" + (++tempCounter);
   state.news.push({
-    _tempId: "new-" + (++tempCounter), created_at: new Date().toISOString(), txn_date: TODAY,
+    _tempId: tempId, created_at: new Date().toISOString(), txn_date: TODAY,
     description: "Adjustment", source: "Balance correction",
     deposit: diff > 0 ? diff : 0, withdrawal: diff < 0 ? -diff : 0,
   });
+  undo.push("1 row added", () => { state.news = state.news.filter((x) => x._tempId !== tempId); render(); }, tempId);
   closeBalanceCheck();
   render();
   toast("Adjustment added — review and Save");
@@ -475,20 +614,54 @@ function updateSelectionUI() {
 
 // Stage the same field=value across every selected row (edits, or new-row fields).
 function bulkSetField(field, value) {
-  for (const id of state.selected) {
+  const ids = [...state.selected];
+  const before = ids.map((id) => {
+    const nw = state.news.find((x) => x._tempId === id);
+    return nw ? { id, isNew: true, had: field in nw, value: nw[field] }
+      : { id, isNew: false, had: state.edits.has(id) && field in (state.edits.get(id) || {}), value: (state.edits.get(id) || {})[field] };
+  });
+  for (const id of ids) {
     const nw = state.news.find((x) => x._tempId === id);
     if (nw) nw[field] = value;
     else { const e = state.edits.get(id) || {}; e[field] = value; state.edits.set(id, e); }
   }
+  undo.push(`${ids.length} row${ids.length === 1 ? "" : "s"} bulk-edited`, () => {
+    for (const b of before) {
+      if (b.isNew) {
+        const nw = state.news.find((x) => x._tempId === b.id);
+        if (nw) { if (b.had) nw[field] = b.value; else delete nw[field]; }
+      } else {
+        const e = state.edits.get(b.id);
+        if (!e) continue;
+        if (b.had) e[field] = b.value; else { delete e[field]; if (Object.keys(e).length === 0) state.edits.delete(b.id); }
+      }
+    }
+    render();
+  });
   render();
 }
 
 function bulkDelete() {
-  for (const id of state.selected) {
+  const ids = [...state.selected];
+  const before = ids.map((id) => ({
+    id,
+    isNew: String(id).startsWith("new-"),
+    newRow: state.news.find((x) => x._tempId === id),
+    hadEdits: state.edits.has(id), editsValue: state.edits.get(id),
+  }));
+  for (const id of ids) {
     if (String(id).startsWith("new-")) state.news = state.news.filter((x) => x._tempId !== id);
     else { state.dels.add(id); state.edits.delete(id); }
   }
   state.selected.clear();
+  undo.push(`${ids.length} row${ids.length === 1 ? "" : "s"} deleted`, () => {
+    for (const b of before) {
+      if (b.isNew) { if (b.newRow) state.news.push(b.newRow); continue; }
+      state.dels.delete(b.id);
+      if (b.hadEdits) state.edits.set(b.id, b.editsValue); else state.edits.delete(b.id);
+    }
+    render();
+  });
   render();
 }
 
@@ -692,6 +865,30 @@ function applyStage(row, field, value) {
   }
 }
 
+// The staged value of one field, and whether it was staged at all — "not
+// staged" is its own state (falls back to server truth), distinct from any
+// value, so undo can tell "revert to untouched" from "revert to a prior edit".
+function captureField(id, field, isNew) {
+  if (isNew) {
+    const n = state.news.find((x) => x._tempId === id);
+    return { had: n ? field in n : false, value: n ? n[field] : undefined };
+  }
+  const e = state.edits.get(id);
+  return { had: !!(e && field in e), value: e ? e[field] : undefined };
+}
+function restoreField(id, field, isNew, snap) {
+  if (isNew) {
+    const n = state.news.find((x) => x._tempId === id);
+    if (!n) return;
+    if (snap.had) n[field] = snap.value; else delete n[field];
+    return;
+  }
+  const e = state.edits.get(id);
+  if (!e) return;
+  if (snap.had) e[field] = snap.value;
+  else { delete e[field]; if (Object.keys(e).length === 0) state.edits.delete(id); }
+}
+
 // Normal-grid date cell: the native <input type=date> for editing (hidden on
 // phones via CSS) plus a compact abbreviated span shown only on phones.
 function dateCell(row, disabled) {
@@ -727,13 +924,23 @@ function amountCell(row, disabled) {
 }
 
 function stageEdit(row, field, value) {
+  const isNew = !!row._new;
   if (field === "amount") {
     // Phone "Amount" column: one signed field → deposit (≥0) or withdrawal (<0).
+    const beforeDep = captureField(row._id, "deposit", isNew);
+    const beforeWd = captureField(row._id, "withdrawal", isNew);
     const a = Number(value) || 0;
     applyStage(row, "deposit", a > 0 ? a : 0);
     applyStage(row, "withdrawal", a < 0 ? -a : 0);
+    undo.push("1 edit", () => {
+      restoreField(row._id, "deposit", isNew, beforeDep);
+      restoreField(row._id, "withdrawal", isNew, beforeWd);
+      render();
+    });
   } else {
+    const before = captureField(row._id, field, isNew);
     applyStage(row, field, value);
+    undo.push("1 edit", () => { restoreField(row._id, field, isNew, before); render(); });
   }
   render();
 }
@@ -742,16 +949,36 @@ function toggleDelete(row) { toggleDeleteById(row._id); }
 
 async function toggleDeleteById(id) {
   if (String(id).startsWith("new-")) {
+    // Undoes the matching staged add outright (if it's still the most recent
+    // action) rather than leaving that undo entry to later replay against a
+    // row that no longer exists.
+    undo.reconcile(id);
     state.news = state.news.filter((x) => x._tempId !== id);
   } else if (state.dels.has(id)) {
-    state.dels.delete(id);
-    state.delPairs.delete(id);
+    // Un-deleting: if this is undoing the most recent delete, replay its own
+    // restore (brings back edits/propagate/unlink the delete wiped) instead
+    // of just dropping the dels flag.
+    if (!undo.reconcile(id)) {
+      state.dels.delete(id);
+      state.delPairs.delete(id);
+    }
   } else {
     if (!(await askDeletePair(id))) return;
+    const before = {
+      hadEdits: state.edits.has(id), editsValue: state.edits.get(id),
+      hadPropagate: state.propagate.has(id), hadUnlink: state.unlink.has(id),
+    };
     state.dels.add(id);
     state.edits.delete(id); // pending edits on a to-be-deleted row are moot
     state.propagate.delete(id);
     state.unlink.delete(id);
+    undo.push("1 row deleted", () => {
+      state.dels.delete(id);
+      if (before.hadEdits) state.edits.set(id, before.editsValue);
+      if (before.hadPropagate) state.propagate.add(id);
+      if (before.hadUnlink) state.unlink.add(id);
+      render();
+    }, id);
   }
   render();
 }
@@ -770,9 +997,14 @@ function stagedValue(id, field) {
 }
 
 function stageEditRaw(id, field, value) {
-  if (String(id).startsWith("new-")) { const n = state.news.find((x) => x._tempId === id); if (n) n[field] = value; return; }
-  const e = state.edits.get(id) || {}; e[field] = value; state.edits.set(id, e);
-  askPropagate(id, field);
+  const isNew = String(id).startsWith("new-");
+  const before = captureField(id, field, isNew);
+  if (isNew) { const n = state.news.find((x) => x._tempId === id); if (n) n[field] = value; }
+  else {
+    const e = state.edits.get(id) || {}; e[field] = value; state.edits.set(id, e);
+    askPropagate(id, field);
+  }
+  undo.push("1 edit", () => { restoreField(id, field, isNew, before); render(); });
 }
 
 function textCell(row, field, type, cls, list, placeholder) {
@@ -1059,6 +1291,7 @@ async function stageAdd() {
   if (mirror === "cancel") return;          // the draft stays in the add row
   if (mirror) draft._mirror = mirror;
   state.news.push(draft);
+  undo.push("1 row added", () => { state.news = state.news.filter((x) => x._tempId !== draft._tempId); render(); }, draft._tempId);
   addDraft = freshDraft();
   render();
   toast(mirror ? `Row + mirror on ${mirror.toAccountName} added (unsaved)` : "Row added (unsaved)");
@@ -1075,6 +1308,7 @@ function renderControls() {
   save.disabled = n === 0;
   save.textContent = n ? `Save (${n})` : "Save";
   $("#discardBtn").hidden = n === 0;
+  $("#undoBtn").hidden = !undo.canUndo();
   const note = $("#dirtyNote");
   note.hidden = n === 0;
   // Pair work lands on an account you are NOT looking at, so the only place it
@@ -1213,22 +1447,31 @@ const signedAmount = (r) => round2((Number(r.withdrawal) || 0) - (Number(r.depos
 
 let importState = null;
 
+// Shared by the real file-input picker and the Accounts page's "Create &
+// upload statement" deep link (which hands over text it already read, since
+// a brand-new account has no file of its own yet to re-pick) — one place
+// that seeds `importState` and opens the review modal. `forcedAccountId`
+// skips `guessAccount`'s household-wide guess entirely: the deep link already
+// knows exactly which (just-created) account this is for.
+async function beginImport(text, fileName, { forcedAccountId } = {}) {
+  const guess = guessAccount(text, { accounts: state.accounts, filename: fileName });
+  const accountId = forcedAccountId || guess.accountId || preferredAccountId(state.accounts, state.currentUser) || state.accounts[0]?.id;
+  if (!accountId) { toast("No account to import into"); return; }
+  // `autoAccountId` is frozen here — it's what makes the "detected"/"guessed"
+  // note disappear the instant the user picks a different account themselves,
+  // rather than re-evaluating "was this a guess?" against a value that moves.
+  importState = { text, fileName, guess, autoAccountId: accountId, accountId: null };
+  renderAccountOptions($("#impAccount"), state.accounts, accountId);
+  const ok = await loadImportForAccount(accountId);
+  if (ok) $("#impScrim").classList.add("open");
+}
+
 $("#uploadBtn").addEventListener("click", () => { if (state.accounts.length) $("#importFile").click(); });
 $("#importFile").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   e.target.value = ""; // the File object is never kept beyond this read
   if (!file) return;
-  const text = await file.text();
-  const guess = guessAccount(text, { accounts: state.accounts, filename: file.name });
-  const accountId = guess.accountId || preferredAccountId(state.accounts, state.currentUser) || state.accounts[0]?.id;
-  if (!accountId) { toast("No account to import into"); return; }
-  // `autoAccountId` is frozen here — it's what makes the "detected"/"guessed"
-  // note disappear the instant the user picks a different account themselves,
-  // rather than re-evaluating "was this a guess?" against a value that moves.
-  importState = { text, fileName: file.name, guess, autoAccountId: accountId, accountId: null };
-  renderAccountOptions($("#impAccount"), state.accounts, accountId);
-  const ok = await loadImportForAccount(accountId);
-  if (ok) $("#impScrim").classList.add("open");
+  await beginImport(await file.text(), file.name);
 });
 
 $("#impAccount").addEventListener("change", async (e) => {
@@ -1498,6 +1741,11 @@ $("#userChip").addEventListener("click", showWho);
 $("#who").addEventListener("click", (e) => { if (e.target.id === "who") closeWho(); });
 $("#saveBtn").addEventListener("click", applyPending);
 $("#discardBtn").addEventListener("click", discardPending);
+$("#undoBtn").addEventListener("click", (e) => {
+  const label = undo.undo();
+  if (label) flashUndo(e.currentTarget, label);
+  render();
+});
 
 // Low-power mode: one set of delegated listeners on the ledger body instead of
 // per-row/-cell listeners. Guarded so the normal grid is completely unaffected.
@@ -1632,6 +1880,22 @@ window.addEventListener("beforeunload", (e) => { if (hasPending()) { e.preventDe
     await loadAccounts();
     await loadLedger();
     loadSyncStatus();
+    // Deep-linked from Accounts' "Create & upload statement". A browser will
+    // only open a file picker from a real click, and this page load is not
+    // one — so that button reads the file itself (still inside its own click)
+    // and hands the text across the navigation via sessionStorage, keyed to
+    // the account it's for. Landing here just picks that text back up and
+    // feeds it into the exact same `beginImport` the real uploader uses.
+    if (params.get("upload") === "1" && state.accountId === params.get("account")) {
+      const pendingRaw = sessionStorage.getItem(PENDING_IMPORT_KEY);
+      if (pendingRaw) {
+        sessionStorage.removeItem(PENDING_IMPORT_KEY);
+        try {
+          const pending = JSON.parse(pendingRaw);
+          if (pending.accountId === state.accountId) await beginImport(pending.text, pending.fileName, { forcedAccountId: state.accountId });
+        } catch { /* malformed/foreign sessionStorage value — ignore, land on the ledger as normal */ }
+      }
+    }
   } catch (e) {
     document.querySelector("main").innerHTML = `<div class="empty">Failed to load: ${e.message}</div>`;
   }

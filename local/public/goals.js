@@ -23,6 +23,7 @@ import { mountPlanNav } from "./nav-plan.js";
 import { mountViewSwitch } from "./view-switch.js";
 import { mountPersonScope } from "./person-scope.js";
 import { computeDrift, cardPayoffDrift, loanPayoffDrift } from "/shared/drift.js";
+import { createUndoStack, flashUndo } from "./undo-stack.js";
 
 mountPlanNav(document.querySelector(".nav"), { view: null });
 
@@ -78,6 +79,7 @@ let dragTarget = null; // savings goal being dragged to reorder
 
 const byId = (id) => state.targets.find((t) => t.id === id);
 const markDirty = (t) => { if (t) t._dirty = true; state.dirty = true; renderControls(); };
+const undo = createUndoStack();
 
 // --- savings order (same rule as plan.js, so a drag here and a drag there
 // --- mean the same thing: `data.sort_order`, renumbered 0..n-1) -------------
@@ -91,8 +93,14 @@ function reorderSavings(fromT, toT) {
   const list = savingsSorted();
   list.splice(list.indexOf(fromT), 1);
   list.splice(list.indexOf(toT), 0, fromT);
+  const before = list.map((t) => ({ t, sortOrder: t.data.sort_order, dirty: t._dirty }));
   list.forEach((t, i) => { if (t.data.sort_order !== i) { t.data.sort_order = i; t._dirty = true; } });
   state.dirty = true;
+  undo.push("goals reordered", () => {
+    for (const b of before) { b.t.data.sort_order = b.sortOrder; b.t._dirty = b.dirty; }
+    state.dirty = state.targets.some((x) => x._dirty);
+    render();
+  });
   render();
 }
 
@@ -144,8 +152,14 @@ function allocEl(t, fields) {
     if (type !== "date") inp.step = "0.01";
     inp.value = t.data[key] ?? "";
     inp.addEventListener("change", () => {
+      const before = { data: { ...t.data }, dirty: t._dirty };
       t.data[key] = type === "date" ? inp.value : Number(inp.value) || 0;
       markDirty(t);
+      undo.push("1 edit", () => {
+        t.data = before.data; t._dirty = before.dirty;
+        state.dirty = state.targets.some((x) => x._dirty);
+        render();
+      });
       render();
     });
     row.append(lab, inp);
@@ -343,6 +357,7 @@ function renderControls() {
   $("#saveBtn").textContent = state.dirty ? "Save goals*" : "Save goals";
   $("#discardBtn").hidden = !state.dirty;
   $("#dirtyNote").hidden = !state.dirty;
+  $("#undoBtn").hidden = !undo.canUndo();
 }
 
 async function load() {
@@ -353,6 +368,7 @@ async function load() {
     state.accounts = aRes.accounts;
     state.targets = ptRes.plan_targets.map((t) => ({ id: t.id, owner: t.owner, kind: t.kind, name: t.name, data: { ...t.data }, _dirty: false }));
     state.dirty = false;
+    undo.clear();
 
     state.transactions = [];
     for (const a of state.accounts) {
@@ -397,5 +413,10 @@ $("#saveBtn").addEventListener("click", async () => {
   } catch (e) { toast("Error: " + e.message); renderControls(); }
 });
 $("#discardBtn").addEventListener("click", load);
+$("#undoBtn").addEventListener("click", (e) => {
+  const label = undo.undo();
+  if (label) flashUndo(e.currentTarget, label);
+  render();
+});
 
 load();

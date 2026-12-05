@@ -486,6 +486,11 @@ function buildPlan(pt, { liveRows, liveItems, accounts, people, from, to, today,
   return {
     planId: pt.id, owner: pt.owner, name: pt.name,
     takeHome, grossMonthly: Number(d.gross_monthly) || 0, netWorth: netWorth(d.net_worth),
+    // The Dashboard's "Monthly spending" widget flags any month over this —
+    // unset (not 0) when the household hasn't typed one in yet, so a caller
+    // can tell "no opinion" from "flag everything" and fall back to its own
+    // default instead of a false $0 threshold.
+    spendFlag: d.spend_flag != null && d.spend_flag !== "" ? Number(d.spend_flag) : null,
     cadence: person?.pay_cadence || null, personName: person?.name || null,
     // Exact, not rounded: every monthly average divides by this, and rounding
     // it here would make `actualMonthly * months !== total`. The UI formats it.

@@ -18,6 +18,7 @@
 
 import { mountPersonScope } from "./person-scope.js";
 import { currentNetWorth, monthlySavingsRate, defaultSavingsWindow, projectNetWorth } from "/shared/forecast.js";
+import { createUndoStack, flashUndo } from "./undo-stack.js";
 
 const $ = (s) => document.querySelector(s);
 const fmt = (n) => (Number(n) || 0).toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -45,6 +46,7 @@ const state = {
 };
 
 const nameFor = (owner) => owner === "shared" ? "Household" : (state.people.find((p) => p.id === owner)?.name || owner);
+const undo = createUndoStack();
 
 // Always returns the SAME object for a given owner — creating and
 // registering it into state.assumptions on first use rather than handing
@@ -63,9 +65,16 @@ function assumptionsFor(owner) {
 
 function stageEdit(owner, field, value) {
   const row = assumptionsFor(owner);
+  const before = { data: { ...row.data }, dirty: row._dirty, isNew: row._new };
   row.data[field] = value;
   row._dirty = true;
   state.dirty = true;
+  undo.push("1 edit", () => {
+    row.data = before.data; row._dirty = before.dirty; row._new = before.isNew;
+    state.dirty = state.assumptions.some((r) => r._dirty);
+    renderControls();
+    repaintProjection();
+  });
   renderControls();
   repaintProjection();
 }
@@ -82,6 +91,7 @@ async function load() {
   state.transactions = transactions;
   state.assumptions = plan_targets.map((t) => ({ id: t.id, owner: t.owner, kind: t.kind, name: t.name, data: { ...DEFAULTS, ...t.data }, _new: false, _dirty: false }));
   state.dirty = false;
+  undo.clear();
   state.scope = mountPersonScope($("#personScope"), { people, onChange: render });
   render();
 }
@@ -226,6 +236,7 @@ function renderControls() {
   $("#saveBtn").textContent = state.dirty ? "Save assumptions*" : "Save assumptions";
   $("#discardBtn").hidden = !state.dirty;
   $("#dirtyNote").hidden = !state.dirty;
+  $("#undoBtn").hidden = !undo.canUndo();
 }
 
 $("#saveBtn").addEventListener("click", async () => {
@@ -239,6 +250,7 @@ $("#saveBtn").addEventListener("click", async () => {
       row._dirty = false; row._new = false;
     }
     state.dirty = false;
+    undo.clear();
     toast("Forecast assumptions saved");
   } catch (e) {
     toast("Error: " + e.message);
@@ -247,6 +259,12 @@ $("#saveBtn").addEventListener("click", async () => {
   }
 });
 $("#discardBtn").addEventListener("click", load);
+$("#undoBtn").addEventListener("click", (e) => {
+  const label = undo.undo();
+  if (label) flashUndo(e.currentTarget, label);
+  renderControls();
+  repaintProjection();
+});
 window.addEventListener("beforeunload", (e) => { if (state.dirty) { e.preventDefault(); e.returnValue = ""; } });
 
 load().catch((e) => { $("#fcRoot").innerHTML = `<p class="muted">Failed to load: ${e.message}</p>`; });

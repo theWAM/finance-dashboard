@@ -29,18 +29,31 @@
   .stgroup .caret { background: none; border: none; color: var(--muted); font-size: 11px; cursor: pointer; padding: 0 2px; }
   .stgroup .gbody.hidden-body { display: none; }
 
-  .monthsec { padding: 2px 16px 10px; }
-  .monthsec .mlabel { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 0 6px; }
+  .cadsec { padding: 2px 16px 10px; }
+  .cadsec .cadlabel { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 10px 0 6px; }
   .rec-row { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); }
-  .monthsec .mlabel + .rec-row { border-top: none; }
+  .cadsec .cadlabel + .rec-row { border-top: none; }
   .rec-row .tick { width: 18px; text-align: center; flex: 0 0 auto; }
+  .rec-row .tick.warn { color: var(--warn); }
+  .rec-row .tick.ok { color: var(--pos); }
   .rec-row .mid { flex: 1; min-width: 0; }
   .rec-row .mid .t { font-weight: 600; }
   .rec-row .mid .s { color: var(--muted); font-size: 11px; display: block; }
   .rec-row .amt { font-variant-numeric: tabular-nums; font-weight: 700; flex: 0 0 auto; }
-  .rec-row .conf { width: 46px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; flex: 0 0 auto; }
-  .rec-row .conf i { display: block; height: 100%; background: var(--accent); }
+  .rec-row .rec-action { flex: 0 0 auto; background: none; border: 1px solid var(--line); color: var(--muted); border-radius: 7px; padding: 3px 9px; font-size: 11px; cursor: pointer; font: inherit; }
+  .rec-row .rec-action:hover { border-color: var(--neg); color: var(--neg); }
+  .rec-row .rec-action.restore:hover { border-color: var(--pos); color: var(--pos); }
   .empty-note { padding: 14px 16px; color: var(--muted); font-size: 13px; }
+
+  .modal { position: fixed; inset: 0; background: var(--scrim); backdrop-filter: blur(3px); display: grid; place-items: center; z-index: 20; }
+  .modal[hidden] { display: none; }
+  .modal-card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 26px; width: min(440px, 92vw); box-shadow: var(--shadow-lg); }
+  .modal-card h2 { text-align: left; font-size: 18px; margin: 0 0 16px; }
+  .bill-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; color: var(--muted); font-size: 13px; }
+  .bill-row span:first-child { flex: 0 0 110px; }
+  .bill-row select, .bill-row input { flex: 1; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--text); font: inherit; }
+  .bill-err { color: var(--neg); font-size: 12px; min-height: 16px; margin-top: 4px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 </style>
 </head>
 <body>
@@ -57,10 +70,29 @@
   <div class="pagehead">
     <h1>Recurring</h1>
     <span class="sp"></span>
+    <button class="btn ghost" id="addBillBtn">+ Add recurring bill</button>
     <span class="pscope" id="personScope"></span>
   </div>
   <div id="recRoot"><p class="muted">Loading…</p></div>
 </main>
+
+<div class="modal" id="addBillModal" hidden>
+  <div class="modal-card">
+    <h2>Add a recurring bill</h2>
+    <div class="bill-row"><span>Label</span><input type="text" id="abLabel" placeholder="e.g. Car insurance"></div>
+    <div class="bill-row"><span>Amount</span><input type="number" id="abAmount" step="0.01" min="0" placeholder="0.00"></div>
+    <div class="bill-row"><span>Account</span><select id="abAccount"></select></div>
+    <div class="bill-row"><span>Frequency</span><select id="abCadence"></select></div>
+    <div class="bill-row"><span>Next due</span><input type="date" id="abNextDue"></div>
+    <div class="bill-row"><span>Ends</span><input type="date" id="abUntil" placeholder="No end date"></div>
+    <div class="bill-err" id="addBillErr"></div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="abCancel">Cancel</button>
+      <button class="btn" id="abCreate">Add recurring bill</button>
+    </div>
+  </div>
+</div>
+
 <script type="module" src="./nav.js"></script>
 <script type="module" src="./settings.js"></script>
 <script type="module" src="./recurring.js"></script>

@@ -42,6 +42,11 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 10; }
 .toast.show { opacity: 1; }
 
+/* Anchored near the Undo button itself, so "what did that just do" reads as
+   tied to the click — unlike .toast above, which is fixed bottom-center. */
+.undo-flash { position: absolute; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.2); opacity: 0; transition: opacity .15s; pointer-events: none; z-index: 20; white-space: nowrap; }
+.undo-flash.show { opacity: 1; }
+
 .del { background: transparent; border: none; color: var(--muted); cursor: pointer; border-radius: 6px; padding: 4px 8px; font-size: 15px; }
 .del:hover { color: var(--neg); background: var(--panel-2); }
 

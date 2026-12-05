@@ -39,7 +39,10 @@ const fmt = (n) => (Number(n) || 0).toLocaleString("en-US", { style: "currency",
 const fmt2 = (n) => (Number(n) || 0).toLocaleString("en-US", { style: "currency", currency: "USD" });
 const STATUS = { good: { label: "On track", icon: "✓", color: "var(--pos)" }, warn: { label: "Watch", icon: "!", color: "var(--warn)" }, bad: { label: "Off track", icon: "✕", color: "var(--neg)" } };
 const MON_FULL = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const SPEND_LIMIT = 600; // monthly-spend line above this is flagged (pointed + shaded red)
+// Fallback only — a plan's own `spend_flag` (shared/csp.js) wins once one is
+// set, on csp.html's "Plan settings" panel. This is just what an as-yet-unset
+// plan (or a household with no Spending Plan at all) flags against.
+const DEFAULT_SPEND_LIMIT = 600;
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const monthLabel = (iso) => { const [y, m] = String(iso).slice(0, 7).split("-").map(Number); return `${MON_FULL[m - 1]} ${y}`; };
@@ -128,6 +131,14 @@ export function renderDashboard(root, { accounts = [], transactions = [], planTa
   const win = monthPresetWindow("thismonth", { today: asOf });
   const cspPlans = cspPlansInScope(planTargets, { accounts, transactions, people, asOf, currentUser, win });
 
+  // Each in-scope plan contributes its own flag (or the fallback, if it
+  // hasn't set one) — summed, so "Everyone" flags the combined household
+  // total against the combined household line, same as every other combined
+  // figure on this view.
+  const spendLimit = cspPlans.length
+    ? round2(cspPlans.reduce((s, p) => s + (p.spendFlag ?? DEFAULT_SPEND_LIMIT), 0))
+    : DEFAULT_SPEND_LIMIT;
+
   root.className = "dash";
   root.innerHTML = `<div class="widgets">
     ${budgetWidgetHTML(cspPlans, accounts, transactions, win)}
@@ -141,7 +152,7 @@ export function renderDashboard(root, { accounts = [], transactions = [], planTa
   </div>`;
 
   const spend = monthlySpend(myCashTxns).filter((m) => m.month <= asOf.slice(0, 7));
-  drawSpendChart(root.querySelector("#dashSpend"), spend.slice(-12));
+  drawSpendChart(root.querySelector("#dashSpend"), spend.slice(-12), spendLimit);
 }
 
 const widgetCard = (titleHTML, bodyHTML, { span2 = false } = {}) =>
@@ -218,23 +229,23 @@ const spendingWidgetHTML = () =>
   widgetCard(`Monthly spending<span class="sp"></span><a href="./">Ledger →</a>`,
     `<svg id="dashSpend" width="100%" height="210" role="img" aria-label="Monthly spending"></svg>`, { span2: true });
 
-function drawSpendChart(svg, data) {
+function drawSpendChart(svg, data, limit = DEFAULT_SPEND_LIMIT) {
   if (!svg || !data.length) return;
   const W = svg.clientWidth || 800, H = 210, padB = 26, padL = 48, padT = 14, padR = 10;
   const plotW = Math.max(1, W - padL - padR), plotH = H - padB - padT;
-  const domainMax = Math.max(SPEND_LIMIT * 1.15, ...data.map((d) => d.amount));
+  const domainMax = Math.max(limit * 1.15, ...data.map((d) => d.amount));
   const x = (i) => padL + (data.length === 1 ? plotW / 2 : (plotW * i) / (data.length - 1));
   const y = (v) => padT + plotH * (1 - v / domainMax);
   const pts = data.map((d, i) => ({ x: x(i), y: y(d.amount), d }));
-  const base = y(0), limitY = y(SPEND_LIMIT);
+  const base = y(0), limitY = y(limit);
   const linePath = pts.map((p, i) => `${i ? "L" : "M"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ");
   const areaPath = `M ${pts[0].x.toFixed(1)} ${base.toFixed(1)} ` + pts.map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ") + ` L ${pts[pts.length - 1].x.toFixed(1)} ${base.toFixed(1)} Z`;
   const cid = "spclip" + Math.random().toString(36).slice(2, 8);
   const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
   const dots = pts.map((p) => {
-    const over = p.d.amount > SPEND_LIMIT;
-    return `<circle class="spend-dot" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${over ? 5 : 3.5}" fill="${over ? "var(--neg)" : "var(--chart-line)"}" stroke="var(--panel)" stroke-width="1.5"><title>${p.d.month}: ${fmt2(p.d.amount)}${over ? " · over $600" : ""}</title></circle>`;
+    const over = p.d.amount > limit;
+    return `<circle class="spend-dot" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${over ? 5 : 3.5}" fill="${over ? "var(--neg)" : "var(--chart-line)"}" stroke="var(--panel)" stroke-width="1.5"><title>${p.d.month}: ${fmt2(p.d.amount)}${over ? ` · over ${fmt(limit)}` : ""}</title></circle>`;
   }).join("");
   const labels = pts.map((p, i) => {
     const [yr, mm] = p.d.month.split("-").map(Number);
@@ -249,7 +260,7 @@ function drawSpendChart(svg, data) {
     <path d="${areaPath}" fill="var(--chart-line)" fill-opacity="0.15"/>
     <path d="${areaPath}" fill="var(--neg)" fill-opacity="0.22" clip-path="url(#${cid})"/>
     <line x1="${padL}" x2="${W - padR}" y1="${limitY.toFixed(1)}" y2="${limitY.toFixed(1)}" stroke="var(--neg)" stroke-dasharray="4 3" stroke-opacity="0.8"/>
-    <text class="axis-label" x="4" y="${(limitY + 4).toFixed(1)}" style="fill:var(--neg)">${fmt(SPEND_LIMIT)}</text>
+    <text class="axis-label" x="4" y="${(limitY + 4).toFixed(1)}" style="fill:var(--neg)">${fmt(limit)}</text>
     <path d="${linePath}" fill="none" stroke="var(--chart-line)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
     ${dots}${labels}`;
 }

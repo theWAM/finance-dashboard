@@ -200,8 +200,13 @@ function closeDeleteModal() {
   pendingDelete = null;
 }
 
+// Account names carry an em dash ("—"), which isn't a key on a normal
+// keyboard — typing "-" or "--" in its place is the expected way to hit it,
+// not a typo, so any run of hyphen-ish characters counts as a match for it.
+const normalizeForConfirm = (s) => String(s ?? "").trim().replace(/[-–—]+/g, "—");
+
 delConfirmName.addEventListener("input", () => {
-  delConfirmBtn.disabled = !pendingDelete || delConfirmName.value.trim() !== pendingDelete.name;
+  delConfirmBtn.disabled = !pendingDelete || normalizeForConfirm(delConfirmName.value) !== normalizeForConfirm(pendingDelete.name);
 });
 
 document.querySelector("#delCancel").addEventListener("click", closeDeleteModal);
@@ -269,10 +274,29 @@ document.querySelector("#aaCreate").addEventListener("click", async () => {
   }
 });
 
-document.querySelector("#aaCreateUpload").addEventListener("click", async () => {
+// A browser only opens a file picker from a direct click, so the file has to
+// be picked FIRST, inside this click, before the account even exists — then
+// the account is created and the file's already-read text rides across the
+// navigation in sessionStorage (keyed to the new account id) for app.js's
+// `?upload=1` handling to pick back up. See PENDING_IMPORT_KEY in app.js.
+const PENDING_IMPORT_KEY = "fd-pending-import";
+const aaUploadFile = document.querySelector("#aaUploadFile");
+
+document.querySelector("#aaCreateUpload").addEventListener("click", () => {
+  if (!aaName.value.trim()) { aaErr.textContent = "Name is required."; aaName.focus(); return; }
+  aaErr.textContent = "";
+  aaUploadFile.click();
+});
+
+aaUploadFile.addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
   try {
+    const text = await file.text();
     const account = await createAccount();
     if (!account) return;
+    sessionStorage.setItem(PENDING_IMPORT_KEY, JSON.stringify({ accountId: account.id, fileName: file.name, text }));
     location.href = `./index.html?account=${encodeURIComponent(account.id)}${ledgerUserParam(account.owner)}&upload=1`;
   } catch (err) {
     aaErr.textContent = "Could not create account: " + err.message;

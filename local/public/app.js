@@ -9,6 +9,7 @@ import {
 import { readStatement, diffAgainstLedger, toBulkRow, StatementImportError, guessAccount } from "/shared/statement-import.js";
 import { supersedeProjections } from "/shared/recurring.js";
 import { RULE_KIND, applyRules } from "/shared/card-rules.js";
+import { createUndoStack, flashUndo } from "./undo-stack.js";
 
 mountPlanNav(document.querySelector(".nav"), { view: null });
 
@@ -88,6 +89,7 @@ const state = {
   delPairs: new Set(),    // row ids whose delete should take the whole movement
 };
 const accountById = () => new Map(state.accounts.map((a) => [a.id, a]));
+const undo = createUndoStack();
 
 async function api(path, opts) {
   const res = await fetch(path, {
@@ -265,6 +267,7 @@ function clearPending() {
   state.unlink.clear();
   state.delPairs.clear();
   addDraft = freshDraft();
+  undo.clear();
 }
 
 async function loadLedger() {
@@ -576,11 +579,13 @@ $("#dcActual").addEventListener("input", (e) => {
 $("#dcApply").addEventListener("click", () => {
   const diff = round2(Number($("#dcActual").value) - dcProjected);
   if (Math.abs(diff) < 0.01) return;
+  const tempId = "new-" + (++tempCounter);
   state.news.push({
-    _tempId: "new-" + (++tempCounter), created_at: new Date().toISOString(), txn_date: TODAY,
+    _tempId: tempId, created_at: new Date().toISOString(), txn_date: TODAY,
     description: "Adjustment", source: "Balance correction",
     deposit: diff > 0 ? diff : 0, withdrawal: diff < 0 ? -diff : 0,
   });
+  undo.push("1 row added", () => { state.news = state.news.filter((x) => x._tempId !== tempId); render(); }, tempId);
   closeBalanceCheck();
   render();
   toast("Adjustment added — review and Save");
@@ -609,20 +614,54 @@ function updateSelectionUI() {
 
 // Stage the same field=value across every selected row (edits, or new-row fields).
 function bulkSetField(field, value) {
-  for (const id of state.selected) {
+  const ids = [...state.selected];
+  const before = ids.map((id) => {
+    const nw = state.news.find((x) => x._tempId === id);
+    return nw ? { id, isNew: true, had: field in nw, value: nw[field] }
+      : { id, isNew: false, had: state.edits.has(id) && field in (state.edits.get(id) || {}), value: (state.edits.get(id) || {})[field] };
+  });
+  for (const id of ids) {
     const nw = state.news.find((x) => x._tempId === id);
     if (nw) nw[field] = value;
     else { const e = state.edits.get(id) || {}; e[field] = value; state.edits.set(id, e); }
   }
+  undo.push(`${ids.length} row${ids.length === 1 ? "" : "s"} bulk-edited`, () => {
+    for (const b of before) {
+      if (b.isNew) {
+        const nw = state.news.find((x) => x._tempId === b.id);
+        if (nw) { if (b.had) nw[field] = b.value; else delete nw[field]; }
+      } else {
+        const e = state.edits.get(b.id);
+        if (!e) continue;
+        if (b.had) e[field] = b.value; else { delete e[field]; if (Object.keys(e).length === 0) state.edits.delete(b.id); }
+      }
+    }
+    render();
+  });
   render();
 }
 
 function bulkDelete() {
-  for (const id of state.selected) {
+  const ids = [...state.selected];
+  const before = ids.map((id) => ({
+    id,
+    isNew: String(id).startsWith("new-"),
+    newRow: state.news.find((x) => x._tempId === id),
+    hadEdits: state.edits.has(id), editsValue: state.edits.get(id),
+  }));
+  for (const id of ids) {
     if (String(id).startsWith("new-")) state.news = state.news.filter((x) => x._tempId !== id);
     else { state.dels.add(id); state.edits.delete(id); }
   }
   state.selected.clear();
+  undo.push(`${ids.length} row${ids.length === 1 ? "" : "s"} deleted`, () => {
+    for (const b of before) {
+      if (b.isNew) { if (b.newRow) state.news.push(b.newRow); continue; }
+      state.dels.delete(b.id);
+      if (b.hadEdits) state.edits.set(b.id, b.editsValue); else state.edits.delete(b.id);
+    }
+    render();
+  });
   render();
 }
 
@@ -826,6 +865,30 @@ function applyStage(row, field, value) {
   }
 }
 
+// The staged value of one field, and whether it was staged at all — "not
+// staged" is its own state (falls back to server truth), distinct from any
+// value, so undo can tell "revert to untouched" from "revert to a prior edit".
+function captureField(id, field, isNew) {
+  if (isNew) {
+    const n = state.news.find((x) => x._tempId === id);
+    return { had: n ? field in n : false, value: n ? n[field] : undefined };
+  }
+  const e = state.edits.get(id);
+  return { had: !!(e && field in e), value: e ? e[field] : undefined };
+}
+function restoreField(id, field, isNew, snap) {
+  if (isNew) {
+    const n = state.news.find((x) => x._tempId === id);
+    if (!n) return;
+    if (snap.had) n[field] = snap.value; else delete n[field];
+    return;
+  }
+  const e = state.edits.get(id);
+  if (!e) return;
+  if (snap.had) e[field] = snap.value;
+  else { delete e[field]; if (Object.keys(e).length === 0) state.edits.delete(id); }
+}
+
 // Normal-grid date cell: the native <input type=date> for editing (hidden on
 // phones via CSS) plus a compact abbreviated span shown only on phones.
 function dateCell(row, disabled) {
@@ -861,13 +924,23 @@ function amountCell(row, disabled) {
 }
 
 function stageEdit(row, field, value) {
+  const isNew = !!row._new;
   if (field === "amount") {
     // Phone "Amount" column: one signed field → deposit (≥0) or withdrawal (<0).
+    const beforeDep = captureField(row._id, "deposit", isNew);
+    const beforeWd = captureField(row._id, "withdrawal", isNew);
     const a = Number(value) || 0;
     applyStage(row, "deposit", a > 0 ? a : 0);
     applyStage(row, "withdrawal", a < 0 ? -a : 0);
+    undo.push("1 edit", () => {
+      restoreField(row._id, "deposit", isNew, beforeDep);
+      restoreField(row._id, "withdrawal", isNew, beforeWd);
+      render();
+    });
   } else {
+    const before = captureField(row._id, field, isNew);
     applyStage(row, field, value);
+    undo.push("1 edit", () => { restoreField(row._id, field, isNew, before); render(); });
   }
   render();
 }
@@ -876,16 +949,36 @@ function toggleDelete(row) { toggleDeleteById(row._id); }
 
 async function toggleDeleteById(id) {
   if (String(id).startsWith("new-")) {
+    // Undoes the matching staged add outright (if it's still the most recent
+    // action) rather than leaving that undo entry to later replay against a
+    // row that no longer exists.
+    undo.reconcile(id);
     state.news = state.news.filter((x) => x._tempId !== id);
   } else if (state.dels.has(id)) {
-    state.dels.delete(id);
-    state.delPairs.delete(id);
+    // Un-deleting: if this is undoing the most recent delete, replay its own
+    // restore (brings back edits/propagate/unlink the delete wiped) instead
+    // of just dropping the dels flag.
+    if (!undo.reconcile(id)) {
+      state.dels.delete(id);
+      state.delPairs.delete(id);
+    }
   } else {
     if (!(await askDeletePair(id))) return;
+    const before = {
+      hadEdits: state.edits.has(id), editsValue: state.edits.get(id),
+      hadPropagate: state.propagate.has(id), hadUnlink: state.unlink.has(id),
+    };
     state.dels.add(id);
     state.edits.delete(id); // pending edits on a to-be-deleted row are moot
     state.propagate.delete(id);
     state.unlink.delete(id);
+    undo.push("1 row deleted", () => {
+      state.dels.delete(id);
+      if (before.hadEdits) state.edits.set(id, before.editsValue);
+      if (before.hadPropagate) state.propagate.add(id);
+      if (before.hadUnlink) state.unlink.add(id);
+      render();
+    }, id);
   }
   render();
 }
@@ -904,9 +997,14 @@ function stagedValue(id, field) {
 }
 
 function stageEditRaw(id, field, value) {
-  if (String(id).startsWith("new-")) { const n = state.news.find((x) => x._tempId === id); if (n) n[field] = value; return; }
-  const e = state.edits.get(id) || {}; e[field] = value; state.edits.set(id, e);
-  askPropagate(id, field);
+  const isNew = String(id).startsWith("new-");
+  const before = captureField(id, field, isNew);
+  if (isNew) { const n = state.news.find((x) => x._tempId === id); if (n) n[field] = value; }
+  else {
+    const e = state.edits.get(id) || {}; e[field] = value; state.edits.set(id, e);
+    askPropagate(id, field);
+  }
+  undo.push("1 edit", () => { restoreField(id, field, isNew, before); render(); });
 }
 
 function textCell(row, field, type, cls, list, placeholder) {
@@ -1193,6 +1291,7 @@ async function stageAdd() {
   if (mirror === "cancel") return;          // the draft stays in the add row
   if (mirror) draft._mirror = mirror;
   state.news.push(draft);
+  undo.push("1 row added", () => { state.news = state.news.filter((x) => x._tempId !== draft._tempId); render(); }, draft._tempId);
   addDraft = freshDraft();
   render();
   toast(mirror ? `Row + mirror on ${mirror.toAccountName} added (unsaved)` : "Row added (unsaved)");
@@ -1209,6 +1308,7 @@ function renderControls() {
   save.disabled = n === 0;
   save.textContent = n ? `Save (${n})` : "Save";
   $("#discardBtn").hidden = n === 0;
+  $("#undoBtn").hidden = !undo.canUndo();
   const note = $("#dirtyNote");
   note.hidden = n === 0;
   // Pair work lands on an account you are NOT looking at, so the only place it
@@ -1641,6 +1741,11 @@ $("#userChip").addEventListener("click", showWho);
 $("#who").addEventListener("click", (e) => { if (e.target.id === "who") closeWho(); });
 $("#saveBtn").addEventListener("click", applyPending);
 $("#discardBtn").addEventListener("click", discardPending);
+$("#undoBtn").addEventListener("click", (e) => {
+  const label = undo.undo();
+  if (label) flashUndo(e.currentTarget, label);
+  render();
+});
 
 // Low-power mode: one set of delegated listeners on the ledger body instead of
 // per-row/-cell listeners. Guarded so the normal grid is completely unaffected.

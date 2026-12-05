@@ -79,6 +79,22 @@ const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 /** The frequencies the recurring modal offers, in its own order. */
 export const FREQUENCIES = ["monthly", "period", "biweekly", "weekly"];
 
+// T59: the Recurring page's own cadence vocabulary. It's a superset of
+// FREQUENCIES above ("period" doesn't apply — a manually-added bill has no
+// paycheck to anchor to — but "biannual"/"yearly" do, since a manual bill is
+// asserted by the user rather than detected from 2+ years of statement
+// history the way a monthly one is). Kept as its own export rather than
+// widening FREQUENCIES so This Paycheck's "repeat this entry" modal, which
+// reads FREQUENCIES today, is untouched by this addition.
+export const BILL_CADENCES = [
+  { key: "weekly", label: "Weekly" },
+  { key: "biweekly", label: "Every 2 weeks" },
+  { key: "monthly", label: "Monthly" },
+  { key: "biannual", label: "Every 6 months" },
+  { key: "yearly", label: "Yearly" },
+];
+const MONTH_STEP = { monthly: 1, biannual: 6, yearly: 12 };
+
 // Hard stop on generation. 300 weekly occurrences is ~5.7 years, which is well
 // past any `until` a person picks by hand; it exists so a bad `until` cannot
 // spin.
@@ -138,10 +154,16 @@ export function occurrenceDates(from, freq, until, { cadence = "biweekly", ancho
     return out;
   }
 
-  if (freq === "monthly") {
+  // "monthly" steps one month at a time; "biannual"/"yearly" (T59 — the
+  // Recurring page's manually-added bills, which can't be DETECTED from
+  // history the way a monthly subscription can, but still need the same
+  // skip-the-short-month rule) are the identical loop stepping 6 or 12
+  // months instead of 1.
+  if (MONTH_STEP[freq]) {
+    const step = MONTH_STEP[freq];
     const [y, m, d] = from.split("-").map(Number);
     for (let n = 1; n <= cap; n++) {
-      const t = y * 12 + (m - 1) + n, yy = Math.floor(t / 12), mm = (t % 12) + 1;
+      const t = y * 12 + (m - 1) + n * step, yy = Math.floor(t / 12), mm = (t % 12) + 1;
       // Compare the FIRST of the candidate month against `until` before the
       // day-of-month test, so a skipped 31st doesn't end the loop early.
       if (`${yy}-${String(mm).padStart(2, "0")}-01` > until) break;
@@ -476,17 +498,23 @@ const STEP_DAYS = { weekly: 7, biweekly: 14 };
 /**
  * The first date on or after `lastSeen + one step`.
  *
- * Monthly keeps the billing DAY, which is why it goes through
+ * Monthly/biannual/yearly keep the billing DAY, which is why they go through
  * `occurrenceDates`: a subscription billed on the 31st must keep skipping the
- * months that have no 31st rather than drifting to the 1st.
+ * months that have no 31st rather than drifting to the 1st. `far` is 2 years
+ * out for everything except yearly, which needs a longer horizon to guarantee
+ * at least one occurrence ahead of `lastSeen`.
  */
 export function nextOccurrence(lastSeen, cadence, { cadence: payCadence, anchor } = {}) {
   if (STEP_DAYS[cadence]) return shiftDay(lastSeen, STEP_DAYS[cadence]);
-  const far = `${Number(lastSeen.slice(0, 4)) + 2}-12-31`;
+  const farYears = cadence === "yearly" ? 3 : 2;
+  const far = `${Number(lastSeen.slice(0, 4)) + farYears}-12-31`;
   if (cadence === "period") {
     return occurrenceDates(lastSeen, "period", far, { cadence: payCadence, anchor })[0] ?? null;
   }
-  return occurrenceDates(lastSeen, "monthly", far, {})[0] ?? null;
+  // Routes through the REQUESTED cadence (monthly/biannual/yearly), not a
+  // hardcoded "monthly" — the three share one loop in occurrenceDates, keyed
+  // off MONTH_STEP, and an unrecognized cadence correctly falls through to [].
+  return occurrenceDates(lastSeen, cadence, far, {})[0] ?? null;
 }
 
 /**

@@ -20,3 +20,15 @@ npm-debug.log*
 
 # Private 2026 review extractions (same sensitivity as the DB)
 local/2026-review/
+
+# Loan proposal / debt paydown working docs — personal, not part of the dashboard app
+LOAN_VS_DIRECT_PAY_CONTEXT.md
+apple-card-audit.html
+breaking-the-cycle.html
+loan_page_screenrecording.gif
+loan_proposal_deck.html
+loan_proposal_doc.md
+loan_proposal_for_google_docs.html
+md_to_gdocs.py
+the-plan-as-it-stands.html
+You Qualify for a Debt Paydown Loan*.png

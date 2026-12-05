@@ -7239,3 +7239,70 @@ unfixed by the headline total above); the Recurring widget surfaces whatever
 was over a year ago (tagged "overdue" inline) — the same "a bill that should have
 recurred by now hasn't" semantics the real Recurring page (T57) already uses, not a new
 behavior invented here.
+
+## T59 — Recurring page: paid-vs-due grouping, discontinue, manual bills · **Sonnet** — ✅ **done (2026-12-03)**
+
+Direct user feedback on T57: the Overdue/Upcoming/Later split didn't mean anything ("all
+recurring are, in a way, upcoming"), a detection with no way to dismiss it sits there
+forever even once it's clearly cancelled, and nothing lets you track a bill the detector
+can't see yet (no history, or an annual/semiannual cadence no 3-month window will ever
+catch). This is exactly the "small additive follow-up" T57 flagged and deliberately left
+undone (no `recurring_item` plan-target kind existed).
+
+Picks up T57's own flag rather than inventing new infrastructure: adds ONE additive
+`plan_targets` kind, `"recurring_bill"` — the same free ride `card_rule`/`csp_plan` already
+get (no schema change, full CRUD/snapshot/LWW-merge for free). Two shapes share the kind:
+- `{source:"override", key, status:"discontinued"}` — a dismissal of a DETECTED hit,
+  keyed by the hit's own `projectionMarker` key. No row exists for a detected hit to edit,
+  so discontinuing one CREATES this row; restoring DELETES it — nothing accumulates once
+  restored.
+- `{source:"manual", status, label, cadence, typicalAmount, accountId, nextDue, untilDate}`
+  — a bill the user adds by hand. IS the editable record, so discontinuing it PATCHes
+  `status` (restoring is the same PATCH back to `"active"`) rather than deleting, since
+  deleting would lose the bill's definition.
+
+Regrouped the page from three status cards to two — "Needs to be paid" / "Already paid
+this period" — each holding cadence sub-sections (Weekly → Yearly) instead of by-month
+sections. The paid/due line is just `TODAY < nextOccurrence(lastPaid, cadence)`: a
+detected hit's `lastPaid` is its `lastSeen`; a manual bill's is the most recent ledger
+charge matching its label's merchant stem if one exists yet, else null (never paid).
+Detections more than one full cycle past due (two consecutive misses) are dropped from
+view entirely rather than kept in a permanent "Overdue" purgatory — likely cancelled, not
+"very late" — which is the literal fix for T58's noted gap ("detections whose last real
+charge was over a year ago").
+
+`shared/recurring.js` gained two cadences manual-only bills need and detection never will
+(`biannual`, `yearly`) — `occurrenceDates`' monthly loop generalized to step N months
+(`MONTH_STEP`) instead of hardcoding 1, and `nextOccurrence`'s fallback now routes through
+the REQUESTED cadence instead of a hardcoded `"monthly"` literal (a latent bug this
+surfaced: harmless before since every caller only ever passed `"monthly"` there, but it
+would have silently mis-stepped a `"biannual"`/`"yearly"` request). `FREQUENCIES` (This
+Paycheck's own repeat modal) is untouched — the new `BILL_CADENCES` export is a separate,
+wider list so the two pages' vocabularies can't drift into each other by accident.
+
+"+ Add recurring bill" reuses paycheck.js's "make this recurring?" modal almost verbatim
+(same `.modal`/`.modal-card` shape, Repeat + Until fields) minus the yes/no question,
+since here the answer is always yes — plus the fields a from-scratch bill needs that a
+promoted ledger row already has for free: Label, Amount, Account.
+
+Nothing here writes to `transactions` — every new action (discontinue/restore/add) is pure
+`plan_targets` bookkeeping, same explicit non-staging convention `accounts.js`'s "+ Add
+account" already uses (immediate POST/PATCH/DELETE on confirm, no Save/Discard — that
+convention is for bulk-editing existing money figures, not record-level add/remove, which
+every other page in this app already does immediately).
+
+### Verified
+
+`node --check` clean on `shared/recurring.js` and `local/public/recurring.js`.
+`npm run check:rules` (the recurring engine's own acceptance suite, incl. a monthly-31st
+and biweekly-step case) and `npm run check:publish` (snapshot round-trip, redaction) both
+pass unchanged — this task only adds a cadence branch and a new kind string, neither
+touches existing detection or redaction logic. Real browser check (Playwright/Chromium,
+scratch install, against the running `npm start` server, real household data): page loads
+with zero console/page errors; "Needs to be paid" / "Already paid this period" render in
+place of the old three-card layout, each split into cadence sub-sections; discontinuing a
+row moves it into a collapsed "Discontinued" card with a working Restore button, round-
+tripped through `GET /api/plan-targets?kind=recurring_bill`; "+ Add recurring bill" creates
+a manual bill that immediately appears in the correct bucket and is visible via the same
+API; the person-scope pill re-renders cleanly. No change to the transactions table at any
+point in the flow.

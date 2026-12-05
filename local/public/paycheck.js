@@ -47,6 +47,7 @@ import {
   loadTransferIndex,
   askMirrorForNew, askMirrorForNewFromCard, askPropagateField, askDeletePairGroup, applyStagedSlice,
 } from "./pairing.js";
+import { createUndoStack, flashUndo } from "./undo-stack.js";
 
 mountPlanNav(document.querySelector(".nav"), { view: null });
 
@@ -125,6 +126,14 @@ const state = {
   recur: { open: false, hits: [] },
 };
 let tempId = 0;
+
+// One undo stack per independent Save/Discard domain — Debit, Credit, and
+// Rules each clear separately (see clearPending/clearCardPending/
+// clearRulePending), so undo history is scoped the same way.
+const undoDebit = createUndoStack();
+const undoCard = createUndoStack();
+const undoRules = createUndoStack();
+const undoFor = (target) => (target === "credit" ? undoCard : undoDebit);
 
 async function api(path, opts) {
   const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts, body: opts?.body ? JSON.stringify(opts.body) : undefined });
@@ -278,10 +287,12 @@ function anchorPaycheck(txns, today) {
 function clearPending() {
   state.edits.clear(); state.dels.clear(); state.news = []; addDraft = freshDraft();
   state.propagate.clear(); state.unlink.clear(); state.delPairs.clear();
+  undoDebit.clear();
 }
 function clearCardPending() {
   state.card.edits.clear(); state.card.dels.clear(); state.card.news = []; cardAddDraft = freshCardDraft();
   state.card.propagate.clear(); state.card.unlink.clear(); state.card.delPairs.clear();
+  undoCard.clear();
 }
 const inWin = (d) => d >= state.window.start && d < state.window.nextStart;
 
@@ -1171,13 +1182,40 @@ function cell(type, value, field, cls = "", list = null, ph = "", disabled = fal
   inp.dataset.field = field; td.appendChild(inp); return td;
 }
 
+// Same had/value snapshot idea as the Ledger's captureField/restoreField —
+// "not staged" is its own state, distinct from any value, against whichever
+// slice (Debit's top-level maps or Credit's state.card) is in play.
+function captureSliceField(s, id, field, isNew) {
+  if (isNew) {
+    const n = s.news.find((x) => x._tempId === id);
+    return { had: n ? field in n : false, value: n ? n[field] : undefined };
+  }
+  const e = s.edits.get(id);
+  return { had: !!(e && field in e), value: e ? e[field] : undefined };
+}
+function restoreSliceField(s, id, field, isNew, snap) {
+  if (isNew) {
+    const n = s.news.find((x) => x._tempId === id);
+    if (!n) return;
+    if (snap.had) n[field] = snap.value; else delete n[field];
+    return;
+  }
+  const e = s.edits.get(id);
+  if (!e) return;
+  if (snap.had) e[field] = snap.value;
+  else { delete e[field]; if (Object.keys(e).length === 0) s.edits.delete(id); }
+}
+
 function stageEdit(row, field, value, target = "debit") {
   const s = sliceFor(target);
-  if (row._new) { const n = s.news.find((x) => x._tempId === row._id); if (n) n[field] = value; }
+  const isNew = !!row._new;
+  const before = captureSliceField(s, row._id, field, isNew);
+  if (isNew) { const n = s.news.find((x) => x._tempId === row._id); if (n) n[field] = value; }
   else {
     const e = s.edits.get(row._id) || {}; e[field] = value; s.edits.set(row._id, e);
     askPropagateForSlice(row, field, target); // T34: fire-and-forget, same as the Ledger's stageEditRaw
   }
+  undoFor(target).push("1 edit", () => { restoreSliceField(s, row._id, field, isNew, before); render(); });
   // Fixing a card row's category by hand is the moment to learn a rule from it
   // (T30b). Offered, never assumed — and skipped entirely when a rule already
   // says the same thing. `_learning` guards the re-entrant case: applying the
@@ -1188,17 +1226,42 @@ function stageEdit(row, field, value, target = "debit") {
 let applyingRules = false;
 async function toggleDelete(row, target = "debit") {
   const s = sliceFor(target);
-  if (row._new) { s.news = s.news.filter((x) => x._tempId !== row._id); target === "credit" ? renderCredit() : renderDebit(); return; }
+  const undo = undoFor(target);
+  if (row._new) {
+    // Undoes the matching staged add outright if it's still the most recent
+    // action, rather than leaving that entry to later replay against a row
+    // that no longer exists.
+    undo.reconcile(row._id);
+    s.news = s.news.filter((x) => x._tempId !== row._id);
+    target === "credit" ? renderCredit() : renderDebit();
+    return;
+  }
   if (s.dels.has(row._id)) {
-    s.dels.delete(row._id); s.delPairs.delete(row._id);
+    // Un-deleting: if this undoes the most recent delete, replay its own
+    // restore (brings back edits/propagate/unlink the delete wiped) instead
+    // of just dropping the dels flag.
+    if (!undo.reconcile(row._id)) {
+      s.dels.delete(row._id); s.delPairs.delete(row._id);
+    }
     target === "credit" ? renderCredit() : renderDebit();
     return;
   }
   const choice = await askDeletePairForSlice(row, target); // T34: "both" | "one" | "cancel"
   if (choice === "cancel") return;
+  const before = {
+    hadEdits: s.edits.has(row._id), editsValue: s.edits.get(row._id),
+    hadPropagate: s.propagate.has(row._id), hadUnlink: s.unlink.has(row._id),
+  };
   s.dels.add(row._id);
   s.edits.delete(row._id); s.propagate.delete(row._id); s.unlink.delete(row._id);
   if (choice === "both") s.delPairs.add(row._id);
+  undo.push("1 row deleted", () => {
+    s.dels.delete(row._id); s.delPairs.delete(row._id);
+    if (before.hadEdits) s.edits.set(row._id, before.editsValue);
+    if (before.hadPropagate) s.propagate.add(row._id);
+    if (before.hadUnlink) s.unlink.add(row._id);
+    render();
+  }, row._id);
   target === "credit" ? renderCredit() : renderDebit();
 }
 
@@ -1270,6 +1333,7 @@ const pushNewTo = (target, t, mirror) => {
   };
   if (mirror) rec._mirror = mirror;
   sliceFor(target).news.push(rec);
+  return rec;
 };
 
 async function addRow() {
@@ -1279,7 +1343,8 @@ async function addRow() {
   const base = { ...addDraft };
   const mirror = await askMirrorForNewInto("debit", base);
   if (mirror === "cancel") return;
-  pushNewTo("debit", base, mirror);  // the entry itself is always added to this period
+  const rec = pushNewTo("debit", base, mirror);  // the entry itself is always added to this period
+  undoDebit.push("1 row added", () => { state.news = state.news.filter((x) => x._tempId !== rec._tempId); render(); }, rec._tempId);
   addDraft = freshDraft();
   render();
   openRecurModal(base, "debit"); // then offer to repeat it going forward
@@ -1704,7 +1769,8 @@ async function addCardRow() {
   const base = { ...cardAddDraft };
   const mirror = await askMirrorForNewInto("credit", base);
   if (mirror === "cancel") return;
-  pushNewTo("credit", base, mirror);
+  const rec = pushNewTo("credit", base, mirror);
+  undoCard.push("1 row added", () => { state.card.news = state.card.news.filter((x) => x._tempId !== rec._tempId); render(); }, rec._tempId);
   cardAddDraft = freshCardDraft();
   render();
   openRecurModal(base, "credit"); // the same once-or-repeating modal Debit uses, no extraction needed
@@ -1717,6 +1783,7 @@ function renderCardControls() {
   const n = cardPendingCount();
   const save = $("#cardSaveBtn"); save.disabled = n === 0; save.textContent = n ? `Save to ledger (${n})` : "Save to ledger";
   $("#cardDiscardBtn").hidden = n === 0;
+  $("#cardUndoBtn").hidden = !undoCard.canUndo();
   const note = $("#cardDirtyNote");
   note.hidden = n === 0;
   // T34: pair work can land on an account this tab isn't showing (a checking
@@ -1756,6 +1823,11 @@ $("#cardSaveBtn").addEventListener("click", async () => {
   } catch (e) { toast("Error: " + e.message); renderCardControls(); }
 });
 $("#cardDiscardBtn").addEventListener("click", () => { if (!hasCardPending()) return; clearCardPending(); render(); toast("Changes discarded"); });
+$("#cardUndoBtn").addEventListener("click", (e) => {
+  const label = undoCard.undo();
+  if (label) flashUndo(e.currentTarget, label);
+  render();
+});
 
 // --- statement upload + review modal ----------------------------------------
 //
@@ -2100,7 +2172,11 @@ $("#impConfirm").addEventListener("click", async () => {
     if (learned.length) {
       const list = learned.map(([stem, cat]) => `  ${stem} → ${cat}`).join("\n");
       if (confirm(`Remember ${learned.length === 1 ? "this categorization" : "these categorizations"} for next time?\n\n${list}\n\nRules stage behind "Save rules" on the Merchant rules panel.`)) {
-        for (const [stem, cat] of learned) stageNewRule(stem, cat, null);
+        const addedIds = learned.map(([stem, cat]) => stageNewRule(stem, cat, null));
+        undoRules.push(`${addedIds.length} rule${addedIds.length === 1 ? "" : "s"} added`, () => {
+          state.rules.news = state.rules.news.filter((x) => !addedIds.includes(x._tempId));
+          renderCredit();
+        });
         state.rules.open = true;
         renderCredit();
         toast(`${learned.length} rule${learned.length === 1 ? "" : "s"} staged — Save rules to keep ${learned.length === 1 ? "it" : "them"}`);
@@ -2134,7 +2210,14 @@ const closeRecurModal = () => { $("#recurModal").hidden = true; recurBase = null
 // this function.
 function generateRecurring(base, freq, until, target = "debit") {
   const rows = occurrences(base, freq, until, { cadence: state.cadence, anchor: state.anchor });
-  for (const r of rows) pushNewTo(target, r);
+  const addedIds = rows.map((r) => pushNewTo(target, r)._tempId);
+  if (addedIds.length) {
+    undoFor(target).push(`${addedIds.length} row${addedIds.length === 1 ? "" : "s"} added`, () => {
+      const s = sliceFor(target);
+      s.news = s.news.filter((x) => !addedIds.includes(x._tempId));
+      render();
+    });
+  }
   return rows.length;
 }
 
@@ -2163,6 +2246,7 @@ function renderControls() {
   const n = pendingCount();
   const save = $("#saveBtn"); save.disabled = n === 0; save.textContent = n ? `Save to ledger (${n})` : "Save to ledger";
   $("#discardBtn").hidden = n === 0;
+  $("#undoBtn").hidden = !undoDebit.canUndo();
   const note = $("#dirtyNote");
   note.hidden = n === 0;
   // T34: see the matching note in renderCardControls — pair work can land on
@@ -2209,6 +2293,11 @@ $("#saveBtn").addEventListener("click", async () => {
 });
 
 $("#discardBtn").addEventListener("click", () => { if (!hasPending()) return; clearPending(); render(); toast("Changes discarded"); });
+$("#undoBtn").addEventListener("click", (e) => {
+  const label = undoDebit.undo();
+  if (label) flashUndo(e.currentTarget, label);
+  render();
+});
 window.addEventListener("beforeunload", (e) => { if (hasAnyPending()) { e.preventDefault(); e.returnValue = ""; } });
 
 // --- T30(b): merchant rules, editable where they are used --------------------
@@ -2234,7 +2323,7 @@ async function loadRules() {
   } catch { state.rules.all = []; }
   clearRulePending();
 }
-function clearRulePending() { state.rules.edits.clear(); state.rules.dels.clear(); state.rules.news = []; ruleDraft = freshRuleDraft(); }
+function clearRulePending() { state.rules.edits.clear(); state.rules.dels.clear(); state.rules.news = []; ruleDraft = freshRuleDraft(); undoRules.clear(); }
 const rulePendingCount = () => state.rules.edits.size + state.rules.dels.size + state.rules.news.length;
 const hasRulePending = () => rulePendingCount() > 0;
 
@@ -2420,27 +2509,49 @@ function stageRuleEdit(rule, field, value) {
   if (String(id).startsWith("new-")) {
     const n = state.rules.news.find((x) => x._tempId === id);
     if (!n) return;
+    const before = { name: n.name, data: { ...n.data } };
     if (field === "match") n.name = value;
     n.data = { ...n.data, [field]: value };
+    undoRules.push("1 rule edited", () => { n.name = before.name; n.data = before.data; renderCredit(); });
   } else {
+    const had = state.rules.edits.has(id);
+    const prior = state.rules.edits.get(id);
+    const before = had ? { name: prior.name, data: { ...(prior.data || {}) } } : null;
     const e = state.rules.edits.get(id) || {};
     e.data = { ...(e.data || {}), [field]: value };
     if (field === "match") e.name = value;
     state.rules.edits.set(id, e);
+    undoRules.push("1 rule edited", () => {
+      if (had) state.rules.edits.set(id, before); else state.rules.edits.delete(id);
+      renderCredit();
+    });
   }
   renderCredit();
 }
 function toggleRuleDelete(rule) {
   const id = rule.id;
-  if (String(id).startsWith("new-")) state.rules.news = state.rules.news.filter((x) => x._tempId !== id);
-  else if (state.rules.dels.has(id)) state.rules.dels.delete(id);
-  else { state.rules.dels.add(id); state.rules.edits.delete(id); }
+  if (String(id).startsWith("new-")) {
+    undoRules.reconcile(id);
+    state.rules.news = state.rules.news.filter((x) => x._tempId !== id);
+  } else if (state.rules.dels.has(id)) {
+    if (!undoRules.reconcile(id)) state.rules.dels.delete(id);
+  } else {
+    const hadEdits = state.rules.edits.has(id);
+    const editsValue = state.rules.edits.get(id);
+    state.rules.dels.add(id); state.rules.edits.delete(id);
+    undoRules.push("1 rule deleted", () => {
+      state.rules.dels.delete(id);
+      if (hadEdits) state.rules.edits.set(id, editsValue);
+      renderCredit();
+    }, id);
+  }
   renderCredit();
 }
 function addRule() {
   if (!ruleDraft.match.trim()) return toast("A rule needs some merchant text to match");
   if (!ruleDraft.description) return toast("A rule needs a category");
-  stageNewRule(ruleDraft.match.trim(), ruleDraft.description, ruleDraft.account_id || null, ruleDraft.match_type);
+  const id = stageNewRule(ruleDraft.match.trim(), ruleDraft.description, ruleDraft.account_id || null, ruleDraft.match_type);
+  undoRules.push("1 rule added", () => { state.rules.news = state.rules.news.filter((x) => x._tempId !== id); renderCredit(); }, id);
   ruleDraft = freshRuleDraft();
   renderCredit();
 }
@@ -2448,13 +2559,16 @@ function stageNewRule(match, description, accountId, matchType = "contains") {
   const body = ruleFromRow({ source: match }, description, {
     accountId, owner: state.currentUser || "shared", matchType, match,
   });
-  state.rules.news.push({ _tempId: "new-" + (++tempId), owner: body.owner, name: body.name, data: body.data });
+  const newId = "new-" + (++tempId);
+  state.rules.news.push({ _tempId: newId, owner: body.owner, name: body.name, data: body.data });
+  return newId;
 }
 
 function renderRuleControls() {
   const n = rulePendingCount();
   const save = $("#rulesSaveBtn"); save.disabled = n === 0; save.textContent = n ? `Save rules (${n})` : "Save rules";
   $("#rulesDiscardBtn").hidden = n === 0;
+  $("#rulesUndoBtn").hidden = !undoRules.canUndo();
   $("#rulesDirtyNote").hidden = n === 0;
   $("#applyRulesBtn").disabled = !state.card.account;
 }
@@ -2462,6 +2576,11 @@ function renderRuleControls() {
 $("#rulesToggle").addEventListener("click", () => { state.rules.open = !state.rules.open; renderCredit(); });
 $("#recurToggle").addEventListener("click", () => { state.recur.open = !state.recur.open; renderCredit(); });
 $("#rulesDiscardBtn").addEventListener("click", () => { if (!hasRulePending()) return; clearRulePending(); renderCredit(); toast("Rule changes discarded"); });
+$("#rulesUndoBtn").addEventListener("click", (e) => {
+  const label = undoRules.undo();
+  if (label) flashUndo(e.currentTarget, label);
+  renderCredit();
+});
 $("#rulesSaveBtn").addEventListener("click", async () => {
   if (!hasRulePending()) return;
   const n = rulePendingCount();
@@ -2533,7 +2652,8 @@ function offerRule(row, category) {
   const yes = document.createElement("button"); yes.className = "btn"; yes.textContent = "Add rule";
   const no = document.createElement("button"); no.className = "btn ghost"; no.textContent = "Not now";
   yes.onclick = () => {
-    stageNewRule(stem, category, null);
+    const id = stageNewRule(stem, category, null);
+    undoRules.push("1 rule added", () => { state.rules.news = state.rules.news.filter((x) => x._tempId !== id); renderCredit(); }, id);
     state.rules.open = true;
     clearOffer();
     renderCredit();
@@ -2633,7 +2753,11 @@ function projectForward(h) {
   if (!rows.length) return toast("Nothing to project — the next occurrence is already past the stop date");
   const last = rows[rows.length - 1].txn_date;
   if (!confirm(`Add ${rows.length} projected ${h.cadence} charge${rows.length === 1 ? "" : "s"} of ${fmt(h.typicalAmount)} for ${h.label}, through ${last}?\n\nThey stage behind Save, and a real statement row replaces its projection instead of duplicating it.`)) return;
-  for (const r of rows) pushNewTo("credit", r);
+  const addedIds = rows.map((r) => pushNewTo("credit", r)._tempId);
+  undoCard.push(`${rows.length} projected charge${rows.length === 1 ? "" : "s"} added`, () => {
+    state.card.news = state.card.news.filter((x) => !addedIds.includes(x._tempId));
+    renderCredit();
+  });
   renderCredit();
   toast(`${rows.length} projection${rows.length === 1 ? "" : "s"} staged — review and Save`);
 }

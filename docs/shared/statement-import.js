@@ -384,7 +384,75 @@ const CHASE = {
   },
 };
 
-export const ADAPTERS = [APPLE, CITI, CAPITAL_ONE, DISCOVER, DISCOVER_BANK, CHASE];
+/**
+ * Truist checking (DDA) — Rajna's bank. CSV carries both a posted and a
+ * transaction date, a one-column signed `Amount`, and — unlike Discover Bank
+ * above — its own `Category name` / `Sub-category name` columns.
+ *
+ * Sign convention is accounting-style and the OPPOSITE of the ledger's: a
+ * withdrawal is NEGATIVE, written in parens (`($11.78)`, which `parseAmount`
+ * already reads), and a deposit is POSITIVE. `purchaseSign: -1` flips that
+ * into the ledger's own convention (withdrawal positive, deposit negative —
+ * decision #22), the same role Capital One's `creditSign` plays for a
+ * split-column adapter.
+ *
+ * Date column is `Transaction Date`, never `Posted Date` (decision #46, same
+ * rule every other adapter follows) — Truist's own posted date can land a day
+ * or more later and would re-fingerprint a settling charge as a new row.
+ *
+ * `Category name` is only mapped for the handful of values an actual export
+ * has shown (`Groceries`, `Shopping`, `Dining & Entertainment`,
+ * `Taxes & Fees`, in card-import-spec.js's `Truist` table); anything else is
+ * `Misc` with the category AND sub-category preserved verbatim on the note
+ * for correction by hand or by a T30 rule, rather than guessed here.
+ *
+ * As with Discover Bank, a checking "payment" is an outflow, which would trip
+ * `checkConvention`'s payment-is-a-charge polarity check if tagged
+ * `kind: "payment"` — so autopay/savings/investment transfers out are
+ * `balance_transfer` instead, exempt from that check and still matchable
+ * against an already hand-entered row via `diffAgainstLedger`'s transfer
+ * pairing. The specific merchant strings below (Discover, Goldman Sachs,
+ * Fidelity, Emory University) are Rajna's own, carried over from
+ * `local/import-rajna.js`'s hand-transcribed history — not invented.
+ */
+const TRUIST_CHECKING = {
+  issuer: "Truist",
+  accountType: "checking",
+  signature: ["Posted Date", "Transaction Date", "Transaction Type", "Full description", "Category name", "Daily Posted Balance"],
+  date: { column: "Transaction Date", format: "mdy" },
+  merchantColumn: "Merchant name",
+  merchantFallback: "Full description",
+  categoryColumn: "Category name",
+  amount: { kind: "signed", column: "Amount", purchaseSign: -1 },
+  typeColumn: "Transaction Type",
+  rawNote: (rec) =>
+    rec["Sub-category name"] ? `${rec["Category name"]} / ${rec["Sub-category name"]}` : rec["Category name"],
+  // Same reasoning as Discover Bank: a checking month's mix of paychecks,
+  // bills and transfers is not reliably "mostly charges".
+  expectMostlyCharges: false,
+  classify(rec, { amount, merchant }) {
+    const out = amount > 0; // money leaving checking
+    if (out && /AUTOPAY|CREDIT\s?CRD|APPLECARD|CITI\s*AUTOPAY|CAPITAL ?ONE|BARCLAY|SYNCB|COMENITY|DISCOVER/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Credit Card Payment" };
+    }
+    if (out && /STUDNTLOAN|STUDENT LOAN|MORTGAGE/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Loan Payment" };
+    }
+    if (out && /GOLDMAN SACHS|MARCUS/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Savings" };
+    }
+    if (out && /FID BKG|FIDELITY|VANGUARD|SCHWAB/i.test(merchant)) {
+      return { kind: "balance_transfer", description: "Investments" };
+    }
+    if (/ZELLE/i.test(merchant)) return { kind: amount < 0 ? "refund" : "purchase", description: "Zelle" };
+    if (!out && /PAYROLL|PAYCHECK|EMORY UNIVERSITY/i.test(merchant)) return { kind: "refund", description: "Paycheck" };
+    if (out && rec["Category name"] === "Taxes & Fees") return { kind: "fee", description: "Bill" };
+    const description = mapIssuerCategory("Truist", rec["Category name"]);
+    return { kind: amount < 0 ? "refund" : "purchase", description };
+  },
+};
+
+export const ADAPTERS = [APPLE, CITI, CAPITAL_ONE, DISCOVER, DISCOVER_BANK, CHASE, TRUIST_CHECKING];
 
 // ---------------------------------------------------------------------------
 // detectIssuer — on the header SIGNATURE, not the filename
@@ -463,10 +531,13 @@ export function guessAccount(text, { accounts = [], filename = "" } = {}) {
   const { issuer, adapter } = detected;
   const type = adapter.accountType || null;
   const pool = type ? accounts.filter((a) => a.type === type) : accounts.slice();
-  // Cards carry their issuer in `accounts.data.issuer` (seed-cards.js); a
-  // checking export has no such metadata, so the whole type pool is already as
-  // narrow as the file's own evidence gets.
-  let candidates = type === "credit_card" ? pool.filter((a) => a.data?.issuer === issuer) : pool;
+  // Cards carry their issuer in `accounts.data.issuer` (seed-cards.js). A
+  // checking account can too, now that a household can own more than one bank
+  // (Discover Bank / Truist / …, tagged in local/db.js) — same narrowing, same
+  // field, just not every checking account bothers to set it.
+  let candidates = type === "credit_card" || type === "checking"
+    ? pool.filter((a) => a.data?.issuer === issuer)
+    : pool;
   if (!candidates.length) candidates = pool; // issuer metadata didn't narrow anything — fall back to the type pool
 
   let best = candidates.length === 1 ? candidates[0] : null;

@@ -241,6 +241,18 @@ export const ISSUER_CATEGORY_MAP = {
   // Chase's export is a payment history: no purchases, no categories, nothing
   // to map (decision #49).
   Chase: {},
+  // Truist checking (DDA), not a card — the household's only checking export
+  // that carries a category column at all (Discover Bank below has none).
+  // Only the four values seen in a real export are mapped; everything else is
+  // `Misc` with the issuer's own category AND sub-category preserved on the
+  // note, same philosophy as Citi/Capital One's unmapped categories rather
+  // than guessing at a vocabulary nobody has audited yet.
+  Truist: {
+    Groceries: "Groceries",
+    "Dining & Entertainment": "Food",
+    Shopping: "Misc",
+    "Taxes & Fees": "Bill",
+  },
 };
 
 /** Issuer category → ledger category, falling back to `Misc`. */

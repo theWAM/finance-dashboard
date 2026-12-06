@@ -1824,8 +1824,9 @@ $("#cardSaveBtn").addEventListener("click", async () => {
 });
 $("#cardDiscardBtn").addEventListener("click", () => { if (!hasCardPending()) return; clearCardPending(); render(); toast("Changes discarded"); });
 $("#cardUndoBtn").addEventListener("click", (e) => {
+  const rect = e.currentTarget.getBoundingClientRect(); // before undo()'s own render() can hide the button
   const label = undoCard.undo();
-  if (label) flashUndo(e.currentTarget, label);
+  if (label) flashUndo(rect, label);
   render();
 });
 
@@ -2294,8 +2295,9 @@ $("#saveBtn").addEventListener("click", async () => {
 
 $("#discardBtn").addEventListener("click", () => { if (!hasPending()) return; clearPending(); render(); toast("Changes discarded"); });
 $("#undoBtn").addEventListener("click", (e) => {
+  const rect = e.currentTarget.getBoundingClientRect(); // before undo()'s own render() can hide the button
   const label = undoDebit.undo();
-  if (label) flashUndo(e.currentTarget, label);
+  if (label) flashUndo(rect, label);
   render();
 });
 window.addEventListener("beforeunload", (e) => { if (hasAnyPending()) { e.preventDefault(); e.returnValue = ""; } });
@@ -2577,8 +2579,9 @@ $("#rulesToggle").addEventListener("click", () => { state.rules.open = !state.ru
 $("#recurToggle").addEventListener("click", () => { state.recur.open = !state.recur.open; renderCredit(); });
 $("#rulesDiscardBtn").addEventListener("click", () => { if (!hasRulePending()) return; clearRulePending(); renderCredit(); toast("Rule changes discarded"); });
 $("#rulesUndoBtn").addEventListener("click", (e) => {
+  const rect = e.currentTarget.getBoundingClientRect(); // before undo()'s own render() can hide the button
   const label = undoRules.undo();
-  if (label) flashUndo(e.currentTarget, label);
+  if (label) flashUndo(rect, label);
   renderCredit();
 });
 $("#rulesSaveBtn").addEventListener("click", async () => {

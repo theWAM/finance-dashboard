@@ -1742,8 +1742,9 @@ $("#who").addEventListener("click", (e) => { if (e.target.id === "who") closeWho
 $("#saveBtn").addEventListener("click", applyPending);
 $("#discardBtn").addEventListener("click", discardPending);
 $("#undoBtn").addEventListener("click", (e) => {
+  const rect = e.currentTarget.getBoundingClientRect(); // before undo()'s own render() can hide the button
   const label = undo.undo();
-  if (label) flashUndo(e.currentTarget, label);
+  if (label) flashUndo(rect, label);
   render();
 });
 
